@@ -25,11 +25,19 @@ public final class RoomManager: @unchecked Sendable {
     private var reconnectAttempts = 0
     private let maxReconnectAttempts = 3
 
-    public private(set) lazy var messages: AsyncStream<MultiplayerMessage> = {
-        AsyncStream { continuation in
+    @ObservationIgnored
+    public private(set) var messages: AsyncStream<MultiplayerMessage>!
+
+    public init() {
+        messages = nil
+        setupStream()
+    }
+
+    private func setupStream() {
+        messages = AsyncStream { continuation in
             self.messageStream = continuation
         }
-    }()
+    }
 
     deinit {
         disconnect()

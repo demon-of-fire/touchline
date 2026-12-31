@@ -5,16 +5,16 @@ public struct ClubPickerView: View {
     let coordinator: MatchCoordinator
 
     @State private var searchText = ""
-    @State private var selectedLeague: String?
+    @State private var selectedLeague: LeagueTier?
 
-    private var leagues: [String] {
-        Array(Set(gameState.clubs.map { $0.leagueTier.rawValue })).sorted()
+    private var leagues: [LeagueTier] {
+        Array(Set(gameState.clubs.map { $0.leagueTier })).sorted()
     }
 
     private var filteredClubs: [Club] {
         var clubs = gameState.clubs
         if let league = selectedLeague {
-            clubs = clubs.filter { $0.leagueTier.rawValue == league }
+            clubs = clubs.filter { $0.leagueTier == league }
         }
         if !searchText.isEmpty {
             clubs = clubs.filter {
@@ -97,7 +97,7 @@ public struct ClubPickerView: View {
                             selectedLeague = nil
                         }
                         ForEach(leagues, id: \.self) { league in
-                            filterChip(league, selected: selectedLeague == league) {
+                            filterChip(league.shortLabel, selected: selectedLeague == league) {
                                 selectedLeague = league
                             }
                         }
@@ -127,7 +127,7 @@ public struct ClubPickerView: View {
                     Text(club.name)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(isMyPick ? Color(hex: "FFC857") : .white)
-                    Text("\(club.leagueTier.rawValue) · \(club.reputation) rep")
+                    Text("\(club.leagueTier.shortLabel) · \(club.reputation) rep")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -147,7 +147,7 @@ public struct ClubPickerView: View {
         }
         .disabled(disabled)
         .opacity(disabled && !isMyPick ? 0.5 : 1)
-        .accessibilityLabel("\(club.name). \(club.leagueTier.rawValue). Reputation \(club.reputation)")
+        .accessibilityLabel("\(club.name). \(club.leagueTier.displayName). Reputation \(club.reputation)")
         .accessibilityAddTraits(isMyPick ? .isSelected : [])
     }
 
