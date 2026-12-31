@@ -24,6 +24,16 @@ public struct ContentView: View {
         return !world.canAdvance
     }
 
+    private var showsUpdate: Binding<Bool> {
+        Binding(get: {
+            switch gameState.currentScreen {
+            case .mainMenu, .settings: return AppUpdater.shared.isPrompting
+            case .dashboard: return AppUpdater.shared.isPrompting && !gameState.isSimulatingAhead
+            default: return false
+            }
+        }, set: { if !$0 { AppUpdater.shared.later() } })
+    }
+
     /// Home, match day, the match and full time dress for a European night
     /// when the next (or current) match is in Europe.
     private var europeanNight: EuropeanNight {
@@ -159,13 +169,7 @@ public struct ContentView: View {
         // The friend's bids and answers in a shared world, on every screen.
         .overlay(alignment: .top) { FriendNoticeBanner() }
         // A newer build is offered on the menu or Home, never mid-match.
-        .sheet(isPresented: Binding(get: {
-            switch gameState.currentScreen {
-            case .mainMenu, .settings: return AppUpdater.shared.isPrompting
-            case .dashboard: return AppUpdater.shared.isPrompting && !gameState.isSimulatingAhead
-            default: return false
-            }
-        }, set: { if !$0 { AppUpdater.shared.later() } })) {
+        .sheet(isPresented: showsUpdate) {
             UpdateView().environment(gameState)
         }
         // Awards nights (the Ballon d'Or in October, the Team of the Year in

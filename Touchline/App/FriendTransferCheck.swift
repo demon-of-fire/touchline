@@ -13,16 +13,16 @@ extension UITestHarness {
         guard sides.count > 3 else { fail("no clubs") }
         // Clubs of the same standing, so no player refuses the move.
         let mine = sides[0].id, theirs = sides[1].id
-        let seller = copy(buyer)
-        open(buyer, club: mine, friend: theirs, turn: true)
-        open(seller, club: theirs, friend: mine, turn: false)
+        let seller = clone(buyer)
+        enter(buyer, club: mine, friend: theirs, turn: true)
+        enter(seller, club: theirs, friend: mine, turn: false)
         guard buyer.isTransferWindowOpen else { fail("window closed on \(buyer.season.currentDate)") }
         if let i = buyer.clubs.firstIndex(where: { $0.id == mine }) {
             buyer.clubs[i].finances.transferBudget = 900_000_000
             buyer.clubs[i].finances.balance = 900_000_000
             buyer.clubs[i].finances.wageBudget = 50_000_000
         }
-        seller.adoptSharedWorld(copy(buyer))
+        seller.adoptSharedWorld(clone(buyer))
 
         guard let squad = seller.userClub?.players.filter({ !$0.isOnLoan }).sorted(by: { $0.overall < $1.overall }), squad.count > 20 else { fail("squad") }
 
@@ -42,7 +42,7 @@ extension UITestHarness {
         let contract = buyer.negotiatePersonalTerms(playerId: star.id, wage: max(20_000, star.wage * 4), years: 4)
         expect(contract.kind == .completed, "no contract: \(contract.message)")
         expect(pass(buyer, to: seller, star) != nil && offer(star, in: seller).status == .completed, "the seller did not hear it is done")
-        seller.adoptSharedWorld(copy(buyer))
+        seller.adoptSharedWorld(clone(buyer))
         expect(owner(of: star, in: seller) == mine && owner(of: star, in: buyer) == mine, "the clubs disagree on who has him")
         expect((seller.userClub?.finances.balance ?? 0) == money + star.value * 2, "the seller was not paid")
 
@@ -55,7 +55,7 @@ extension UITestHarness {
         _ = pass(seller, to: buyer, youngster)
         expect(owner(of: youngster, in: buyer) == mine, "the loan did not go through")
         _ = pass(buyer, to: seller, youngster)
-        seller.adoptSharedWorld(copy(buyer))
+        seller.adoptSharedWorld(clone(buyer))
         expect(owner(of: youngster, in: seller) == mine, "the lender still has him")
 
         // A refusal keeps him where he is.
@@ -93,7 +93,7 @@ extension UITestHarness {
         return seller
     }
 
-    private static func open(_ state: GameState, club: UUID, friend: UUID, turn: Bool) {
+    private static func enter(_ state: GameState, club: UUID, friend: UUID, turn: Bool) {
         state.gameMode = .manageClub
         state.sharedWorldId = "friend-check"
         state.sharedWorldOpponentClubId = friend
@@ -102,7 +102,7 @@ extension UITestHarness {
         state.beginCareer(challenge: nil, ironman: false)
     }
 
-    private static func copy(_ state: GameState) -> GameState {
+    private static func clone(_ state: GameState) -> GameState {
         do { return try JSONDecoder().decode(GameState.self, from: JSONEncoder().encode(state)) } catch { fail("copy: \(error)") }
     }
 
