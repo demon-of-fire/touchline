@@ -287,7 +287,8 @@ public struct DashboardView: View {
                 Button(action: primaryAction) {
                     HubContinueLabel(title: primaryTitle, caption: primaryCaption)
                 }
-                .buttonStyle(.gfPrimary)
+                .buttonStyle(isWaitingForOpponent ? .gfOutline : .gfPrimary)
+                .disabled(isWaitingForOpponent)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 8)
                 .accessibilityLabel(primaryCaption.map { "\(primaryTitle). \($0)" } ?? primaryTitle)
@@ -329,9 +330,12 @@ public struct DashboardView: View {
             // The calendar stops on deadline day: play it next.
             if gameState.deadlineDayDue { showingDeadline = true }
         }) {
-            CalendarAdvanceView { _ in
+            CalendarAdvanceView { reachedMatch in
                 showingCalendar = false
                 try? SaveManager.shared.autoSave(gameState: gameState)
+                if !reachedMatch, let wc = gameState.worldCoordinator {
+                    wc.passTurn()
+                }
             }
         }
         .fullScreenCover(isPresented: $showingDeadline) {
@@ -406,8 +410,17 @@ public struct DashboardView: View {
 
     // MARK: Primary action
 
+    private var isWaitingForOpponent: Bool {
+        if let wc = gameState.worldCoordinator {
+            return !wc.canAdvance
+        }
+        return false
+    }
+
     private var primaryTitle: String {
-        if gameState.worldCoordinator != nil { return "Back to Shared World" }
+        if let wc = gameState.worldCoordinator, !wc.canAdvance {
+            return "Waiting for \(wc.opponentClubName ?? "opponent")..."
+        }
         if gameState.isEndOfSeason { return "Start New Season" }
         if let fixture = gameState.todaysUserFixture, let opponent = opponent(of: fixture) {
             return "Play vs \(opponent.name)"
@@ -417,6 +430,9 @@ public struct DashboardView: View {
     }
 
     private var primaryCaption: String? {
+        if let wc = gameState.worldCoordinator, !wc.canAdvance {
+            return wc.statusMessage.isEmpty ? nil : wc.statusMessage
+        }
         if gameState.isEndOfSeason { return "Season \(gameState.season.year) is over" }
         if let fixture = gameState.todaysUserFixture {
             return fixture.cupRound.map { "\(fixture.competition) · \($0)" } ?? "\(fixture.competition) · Matchweek \(gameState.leagueRound(of: fixture))"
@@ -431,10 +447,7 @@ public struct DashboardView: View {
     }
 
     private func primaryAction() {
-        if gameState.worldCoordinator != nil {
-            gameState.currentScreen = .sharedWorld
-            return
-        }
+        if isWaitingForOpponent { return }
         if gameState.isEndOfSeason {
             // The season in review first; its button starts the next one.
             if gameState.lastSeasonReview != nil {
@@ -449,16 +462,21 @@ public struct DashboardView: View {
         } else if gameState.matchSettings.animateCalendar && gameState.nextUserFixture != nil {
             showingCalendar = true
         } else if gameState.gameMode == .manageClub {
-            // Stops on match day (the button then offers the match) or on
-            // transfer deadline day. Played on a background copy.
             Task {
-                await gameState.performInBackground("Moving to the next match…") { $0.advanceToMatchOrDeadline() }
+                var reachedMatch = false
+                await gameState.performInBackground("Moving to the next match…") { game in
+                    reachedMatch = game.advanceToMatchOrDeadline()
+                }
                 if gameState.deadlineDayDue { showingDeadline = true }
+                if !reachedMatch, let wc = gameState.worldCoordinator {
+                    wc.passTurn()
+                }
                 UIAccessibility.post(notification: .screenChanged, argument: nil)
             }
         } else {
             Task {
                 await gameState.performInBackground("Moving to the next match…") { $0.continueToMatchDay() }
+                if let wc = gameState.worldCoordinator { wc.passTurn() }
                 UIAccessibility.post(notification: .screenChanged, argument: nil)
             }
         }

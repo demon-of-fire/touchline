@@ -2901,7 +2901,9 @@ public struct MatchDayView: View {
                     await gameState.performInBackground("Simulating the match…") { game in
                         game.applyTeamTalkIfNeeded()
                         if game.simulateFixture(id: id) {
-                            game.finishMatchweekAfterUserMatch()
+                            if game.worldCoordinator == nil {
+                                game.finishMatchweekAfterUserMatch()
+                            }
                             played = true
                         }
                     }

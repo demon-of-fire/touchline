@@ -804,10 +804,8 @@ public struct PostMatchView: View {
                 gameState.closeFinishedMatch()
                 if let wc = gameState.worldCoordinator {
                     wc.finishedMatch()
-                    gameState.currentScreen = .sharedWorld
-                } else {
-                    gameState.currentScreen = .dashboard
                 }
+                gameState.currentScreen = .dashboard
             } label: {
                 Text("Continue")
                     .font(.headline)

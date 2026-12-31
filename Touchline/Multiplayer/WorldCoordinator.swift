@@ -11,7 +11,6 @@ public final class WorldCoordinator {
         case syncing
         case myTurn
         case waitingForOpponent
-        case matchDay
         case seasonOver
     }
 
@@ -19,8 +18,7 @@ public final class WorldCoordinator {
     public private(set) var opponentClubId: UUID?
     public private(set) var opponentClubName: String?
     public private(set) var currentDate: String = ""
-    public private(set) var statusMessage: String = "Setting up..."
-    public private(set) var pendingResults: [DayResults] = []
+    public private(set) var statusMessage: String = ""
     public var errorMessage: String?
 
     public let room: RoomManager
@@ -53,7 +51,7 @@ public final class WorldCoordinator {
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Setup Actions
 
     public func selectClub(_ clubId: UUID) {
         guard let gs = gameState else { return }
@@ -61,43 +59,6 @@ public final class WorldCoordinator {
         myClubChosen = true
         worldSync.sendClubSelected(clubId: clubId)
         checkBothReady()
-    }
-
-    public func advanceOneDay() {
-        guard phase == .myTurn, let gs = gameState else { return }
-        let step = gs.advanceCalendarOneDay()
-        let results = collectDayResults(gs)
-        worldSync.sendDayResult(results)
-
-        switch step {
-        case .advanced(let date):
-            currentDate = date
-            if gs.deadlineDayDue {
-                statusMessage = "Transfer Deadline Day!"
-            }
-        case .matchDay:
-            phase = .matchDay
-            statusMessage = "Match Day! Play your match."
-            return
-        case .seasonOver:
-            phase = .seasonOver
-            statusMessage = "Season complete."
-            return
-        }
-        worldSync.sendTurnPassed()
-        phase = .waitingForOpponent
-        statusMessage = "Waiting for \(opponentClubName ?? "opponent") to advance..."
-    }
-
-    public func finishedMatch() {
-        guard let gs = gameState else { return }
-        gs.finishMatchweekAfterUserMatch()
-        let results = collectDayResults(gs)
-        worldSync.sendDayResult(results)
-        worldSync.sendTurnPassed()
-        phase = .waitingForOpponent
-        currentDate = gs.season.currentDate
-        statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
     }
 
     public func uploadWorld() async {
@@ -136,6 +97,55 @@ public final class WorldCoordinator {
         }
     }
 
+    // MARK: - Game Flow (called by the normal dashboard/match flow)
+
+    /// Whether the user can advance the calendar right now.
+    public var canAdvance: Bool {
+        phase == .myTurn
+    }
+
+    /// Called by the dashboard's Continue flow instead of the normal advanceCalendarOneDay.
+    /// Returns the CalendarStep so the dashboard can react normally.
+    public func advanceOneDay() -> GameState.CalendarStep? {
+        guard phase == .myTurn, let gs = gameState else { return nil }
+        let step = gs.advanceCalendarOneDay()
+        let results = collectDayResults(gs)
+        worldSync.sendDayResult(results)
+
+        switch step {
+        case .advanced(let date):
+            currentDate = date
+        case .matchDay:
+            currentDate = gs.season.currentDate
+        case .seasonOver:
+            phase = .seasonOver
+            statusMessage = "Season complete."
+        }
+        return step
+    }
+
+    /// Called after advanceCalendar/advanceToMatchOrDeadline when the user
+    /// finishes their turn without hitting a match day.
+    public func passTurn() {
+        let results = collectDayResults(gameState!)
+        worldSync.sendDayResult(results)
+        worldSync.sendTurnPassed()
+        phase = .waitingForOpponent
+        statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
+    }
+
+    /// Called when the user finishes a match (played or simulated).
+    public func finishedMatch() {
+        guard let gs = gameState else { return }
+        gs.finishMatchweekAfterUserMatch()
+        let results = collectDayResults(gs)
+        worldSync.sendDayResult(results)
+        worldSync.sendTurnPassed()
+        phase = .waitingForOpponent
+        currentDate = gs.season.currentDate
+        statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
+    }
+
     // MARK: - Message Handling
 
     private func handle(_ message: MultiplayerMessage) {
@@ -164,7 +174,7 @@ public final class WorldCoordinator {
             if let gs = gameState {
                 currentDate = gs.season.currentDate
             }
-            statusMessage = "Your turn. Advance the calendar."
+            statusMessage = ""
 
         case .opponentLeft:
             statusMessage = "Opponent disconnected."
@@ -181,13 +191,13 @@ public final class WorldCoordinator {
         guard myClubChosen, opponentClubChosen else { return }
         if iAmHost {
             phase = .myTurn
-            statusMessage = "Your turn. Advance the calendar."
         } else {
             phase = .waitingForOpponent
-            statusMessage = "Waiting for host to advance..."
+            statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
         }
         if let gs = gameState {
             currentDate = gs.season.currentDate
+            gs.currentScreen = .dashboard
         }
     }
 

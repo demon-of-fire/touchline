@@ -15,7 +15,7 @@ public struct SharedWorldView: View {
         ScrollView {
             VStack(spacing: 18) {
                 SetupStepHeader(title: "Shared World",
-                                subtitle: "Two managers, one world. Pick different clubs and take turns advancing the season.")
+                                subtitle: "Two managers, one world. Each picks a different club and plays through the season together.")
 
                 if coordinator == nil {
                     lobbySection
@@ -27,14 +27,8 @@ public struct SharedWorldView: View {
                         clubPickSection
                     case .syncing:
                         syncingSection
-                    case .myTurn:
-                        myTurnSection
-                    case .waitingForOpponent:
-                        waitingTurnSection
-                    case .matchDay:
-                        matchDaySection
-                    case .seasonOver:
-                        seasonOverSection
+                    default:
+                        EmptyView()
                     }
                 }
 
@@ -51,7 +45,7 @@ public struct SharedWorldView: View {
                     gameState.worldCoordinator = nil
                     gameState.currentScreen = .multiplayer
                 } label: {
-                    MenuRowLabel(icon: "chevron.left", title: "Leave", detail: nil)
+                    MenuRowLabel(icon: "chevron.left", title: "Back", detail: nil)
                 }
                 .buttonStyle(.gfOutline)
             }
@@ -61,7 +55,7 @@ public struct SharedWorldView: View {
         .stadiumBackground()
     }
 
-    // MARK: - Lobby (not connected yet)
+    // MARK: - Lobby
 
     private var lobbySection: some View {
         VStack(spacing: 14) {
@@ -221,141 +215,5 @@ public struct SharedWorldView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-    }
-
-    // MARK: - My Turn
-
-    private var myTurnSection: some View {
-        VStack(spacing: 14) {
-            turnHeader
-
-            if let fixture = gameState.nextUserFixture {
-                VStack(spacing: 4) {
-                    Text("Next match: \(fixture.date)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let opponent = gameState.club(withId: fixture.opponentId(for: gameState.userClubId!) ?? UUID()) {
-                        Text("vs \(opponent.name)")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                }
-            }
-
-            Button {
-                coordinator?.advanceOneDay()
-            } label: {
-                MenuRowLabel(icon: "forward.fill",
-                             title: "Advance Day",
-                             detail: "Simulate one day and pass turn")
-            }
-            .buttonStyle(.gfPrimary)
-
-            dashboardLink
-        }
-    }
-
-    // MARK: - Waiting for opponent's turn
-
-    private var waitingTurnSection: some View {
-        VStack(spacing: 14) {
-            turnHeader
-
-            ProgressView()
-                .tint(.white)
-            Text(coordinator?.statusMessage ?? "Waiting...")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            dashboardLink
-        }
-    }
-
-    // MARK: - Match Day
-
-    private var matchDaySection: some View {
-        VStack(spacing: 14) {
-            turnHeader
-
-            Text("Match Day!")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .foregroundStyle(Color(hex: "FFC857"))
-
-            Button {
-                if gameState.selectTodaysUserFixture() {
-                    gameState.currentScreen = .matchDay
-                }
-            } label: {
-                MenuRowLabel(icon: "sportscourt.fill",
-                             title: "Play Match",
-                             detail: "Play your fixture live")
-            }
-            .buttonStyle(.gfPrimary)
-
-            Button {
-                simulateMyMatch()
-            } label: {
-                MenuRowLabel(icon: "forward.frame.fill",
-                             title: "Simulate Match",
-                             detail: "Get an instant result")
-            }
-            .buttonStyle(.gfOutline)
-        }
-    }
-
-    private func simulateMyMatch() {
-        guard let fixtureId = gameState.activeMatchFixtureId ?? gameState.todaysUserFixture?.id else { return }
-        gameState.applyTeamTalkIfNeeded()
-        if gameState.simulateFixture(id: fixtureId) {
-            coordinator?.finishedMatch()
-            gameState.currentScreen = .postMatch
-        }
-    }
-
-    // MARK: - Season Over
-
-    private var seasonOverSection: some View {
-        VStack(spacing: 14) {
-            Text("Season Complete")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .foregroundStyle(Color(hex: "FFC857"))
-
-            Text("The season is over. Check the standings!")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: - Shared components
-
-    private var turnHeader: some View {
-        VStack(spacing: 4) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(gameState.userClub?.name ?? "Your Club")
-                        .font(.system(size: 16, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("vs \(coordinator?.opponentClubName ?? "Opponent")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(coordinator?.currentDate ?? "")
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(hex: "FFC857"))
-            }
-            .padding(.horizontal, 4)
-        }
-    }
-
-    private var dashboardLink: some View {
-        Button {
-            gameState.currentScreen = .dashboard
-        } label: {
-            MenuRowLabel(icon: "house.fill",
-                         title: "Dashboard",
-                         detail: "Manage tactics, transfers, squad")
-        }
-        .buttonStyle(.gfOutline)
     }
 }
