@@ -250,6 +250,9 @@ public final class GameState: Codable {
     /// When the app last came to the front. Not saved.
     @ObservationIgnored var playingSince: Date?
 
+    /// Multiplayer match coordinator (not saved).
+    @ObservationIgnored public var multiplayerCoordinator: MatchCoordinator?
+
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the
     /// whole index is rebuilt when one is wrong, so it can't go stale.

@@ -105,6 +105,12 @@ public struct ContentView: View {
                 InternationalHubView()
             case .playerDetail(let playerId):
                 PlayerDetailView(playerId: playerId)
+            case .multiplayer:
+                MultiplayerMenuView()
+            case .multiplayerLobby:
+                RoomView()
+            case .multiplayerMatch:
+                MultiplayerMatchView()
             }
             }
             .stadiumBackground()
@@ -294,6 +300,13 @@ public struct MainMenuView: View {
                     }) {
                         DatapackListView()
                     }
+                    Button { gameState.currentScreen = .multiplayer } label: {
+                        MenuRowLabel(icon: "person.2.fill",
+                                     title: "Multiplayer",
+                                     detail: "1v1 or shared world with a friend")
+                    }
+                    .buttonStyle(.gfOutline)
+                    .accessibilityLabel("Multiplayer. Play 1v1 or shared world with a friend")
                     Button { gameState.currentScreen = .settings } label: {
                         MenuRowLabel(icon: "gearshape.fill", title: "Settings & Saves", detail: nil)
                     }

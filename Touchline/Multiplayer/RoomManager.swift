@@ -1,0 +1,189 @@
+import Foundation
+import Observation
+
+@Observable
+public final class RoomManager: @unchecked Sendable {
+
+    public enum ConnectionState: Equatable {
+        case disconnected
+        case connecting
+        case connected
+        case error(String)
+    }
+
+    public private(set) var state: ConnectionState = .disconnected
+    public private(set) var roomCode: String?
+    public private(set) var role: PlayerRole?
+    public private(set) var opponentName: String?
+    public var playerName: String = "Player"
+
+    private var webSocket: URLSessionWebSocketTask?
+    private var session: URLSession?
+    private var messageStream: AsyncStream<MultiplayerMessage>.Continuation?
+    private var receiveTask: Task<Void, Never>?
+    private var pingTask: Task<Void, Never>?
+    private var reconnectAttempts = 0
+    private let maxReconnectAttempts = 3
+
+    public private(set) lazy var messages: AsyncStream<MultiplayerMessage> = {
+        AsyncStream { continuation in
+            self.messageStream = continuation
+        }
+    }()
+
+    deinit {
+        disconnect()
+    }
+
+    // MARK: - Public API
+
+    public func createRoom() async throws {
+        state = .connecting
+        let url = ServerConfig.roomsURL
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            state = .error("Failed to create room")
+            throw RoomError.createFailed
+        }
+
+        struct RoomResponse: Codable { let code: String }
+        let room = try JSONDecoder().decode(RoomResponse.self, from: data)
+        roomCode = room.code
+        role = .host
+        try await connectWebSocket(code: room.code)
+    }
+
+    public func joinRoom(code: String) async throws {
+        state = .connecting
+        roomCode = code
+        role = .guest
+        try await connectWebSocket(code: code)
+    }
+
+    public func send(_ message: MultiplayerMessage) {
+        guard let ws = webSocket else { return }
+        do {
+            let data = try JSONEncoder().encode(message)
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            ws.send(.string(text)) { error in
+                if let error {
+                    print("WS send error: \(error)")
+                }
+            }
+        } catch {
+            print("Encode error: \(error)")
+        }
+    }
+
+    public func disconnect() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        pingTask?.cancel()
+        pingTask = nil
+        webSocket?.cancel(with: .normalClosure, reason: nil)
+        webSocket = nil
+        messageStream?.finish()
+        state = .disconnected
+        opponentName = nil
+        roomCode = nil
+        role = nil
+        reconnectAttempts = 0
+    }
+
+    // MARK: - Private
+
+    private func connectWebSocket(code: String) async throws {
+        let url = ServerConfig.wsURL(code: code, name: playerName)
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        session = URLSession(configuration: config)
+        webSocket = session!.webSocketTask(with: url)
+        webSocket!.resume()
+        reconnectAttempts = 0
+        state = .connected
+        startReceiving()
+        startPinging()
+    }
+
+    private func startReceiving() {
+        receiveTask?.cancel()
+        receiveTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                guard let ws = self.webSocket else { return }
+                do {
+                    let wsMessage = try await ws.receive()
+                    switch wsMessage {
+                    case .string(let text):
+                        guard let data = text.data(using: .utf8) else { continue }
+                        let msg = try JSONDecoder().decode(MultiplayerMessage.self, from: data)
+                        self.handleMessage(msg)
+                        self.messageStream?.yield(msg)
+                    case .data(let data):
+                        let msg = try JSONDecoder().decode(MultiplayerMessage.self, from: data)
+                        self.handleMessage(msg)
+                        self.messageStream?.yield(msg)
+                    @unknown default:
+                        break
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        await self.attemptReconnect()
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func startPinging() {
+        pingTask?.cancel()
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                self?.webSocket?.sendPing { error in
+                    if let error {
+                        print("Ping error: \(error)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleMessage(_ msg: MultiplayerMessage) {
+        switch msg {
+        case .opponentJoined(let name):
+            opponentName = name
+        case .opponentLeft:
+            opponentName = nil
+        default:
+            break
+        }
+    }
+
+    private func attemptReconnect() async {
+        guard reconnectAttempts < maxReconnectAttempts,
+              let code = roomCode else {
+            state = .error("Connection lost")
+            return
+        }
+        reconnectAttempts += 1
+        let delay = UInt64(pow(2.0, Double(reconnectAttempts - 1)))
+        state = .connecting
+        try? await Task.sleep(for: .seconds(delay))
+        do {
+            try await connectWebSocket(code: code)
+        } catch {
+            await attemptReconnect()
+        }
+    }
+
+    public enum RoomError: Error {
+        case createFailed
+        case joinFailed
+        case connectionLost
+    }
+}
