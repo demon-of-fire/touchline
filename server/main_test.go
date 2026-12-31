@@ -12,19 +12,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func setupServer() *httptest.Server {
-	worlds = newWorldStore(testing.TB.(*testing.T).TempDir())
-	rooms = &RoomManager{}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /rooms", handleCreateRoom)
-	mux.HandleFunc("GET /rooms/{code}/ws", handleWS)
-	mux.HandleFunc("PUT /worlds/{id}", handlePutWorld)
-	mux.HandleFunc("GET /worlds/{id}", handleGetWorld)
-	mux.HandleFunc("DELETE /worlds/{id}", handleDeleteWorld)
-	return httptest.NewServer(mux)
-}
-
 func setupServerT(t *testing.T) *httptest.Server {
 	worlds = newWorldStore(t.TempDir())
 	rooms = &RoomManager{}
