@@ -55,11 +55,19 @@ public struct SharedWorldView: View {
         .stadiumBackground()
     }
 
+    private var hasExistingWorld: Bool {
+        gameState.sharedWorldId != nil
+    }
+
     // MARK: - Lobby
 
     private var lobbySection: some View {
         VStack(spacing: 14) {
             SetupTextField(title: "Your Name", text: $room.playerName)
+
+            if hasExistingWorld {
+                resumeSection
+            }
 
             Button {
                 Task {
@@ -75,10 +83,10 @@ public struct SharedWorldView: View {
                 }
             } label: {
                 MenuRowLabel(icon: "plus.circle.fill",
-                             title: "Host World",
+                             title: hasExistingWorld ? "New World" : "Host World",
                              detail: "Create a room using your current save")
             }
-            .buttonStyle(.gfPrimary)
+            .buttonStyle(hasExistingWorld ? .gfOutline : .gfPrimary)
 
             HStack(spacing: 10) {
                 TextField("Room Code", text: $roomCodeInput)
@@ -94,12 +102,15 @@ public struct SharedWorldView: View {
                             coordinator = c
                             gameState.worldCoordinator = c
                             c.start()
+                            if hasExistingWorld {
+                                await c.resumeFromSave()
+                            }
                         } catch {
                             errorMessage = "Could not join room."
                         }
                     }
                 } label: {
-                    Text("Join")
+                    Text(hasExistingWorld ? "Rejoin" : "Join")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
@@ -107,6 +118,51 @@ public struct SharedWorldView: View {
                 .buttonStyle(.gfPrimary)
                 .disabled(roomCodeInput.count < 4)
             }
+        }
+    }
+
+    // MARK: - Resume existing world
+
+    private var resumeSection: some View {
+        VStack(spacing: 10) {
+            if let opClub = gameState.sharedWorldOpponentClubId,
+               let club = gameState.clubs.first(where: { $0.id == opClub }) {
+                HStack(spacing: 8) {
+                    CrestView(club: club, size: 24)
+                    Text("vs \(club.name)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(gameState.season.currentDate)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+            }
+
+            Button {
+                Task {
+                    do {
+                        try await room.createRoom()
+                        let c = WorldCoordinator(room: room, gameState: gameState)
+                        coordinator = c
+                        gameState.worldCoordinator = c
+                        c.start()
+                        await c.resumeFromSave()
+                    } catch {
+                        errorMessage = "Could not create room."
+                    }
+                }
+            } label: {
+                MenuRowLabel(icon: "arrow.clockwise.circle.fill",
+                             title: "Resume World",
+                             detail: "Continue your shared world from where you left off")
+            }
+            .buttonStyle(.gfPrimary)
+
+            Text("Both players must join the same room to resume")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 

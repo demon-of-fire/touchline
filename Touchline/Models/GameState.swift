@@ -255,6 +255,11 @@ public final class GameState: Codable {
     /// Shared world coordinator (not saved).
     @ObservationIgnored public var worldCoordinator: WorldCoordinator?
 
+    /// Persisted shared world ID so a session can be resumed after quitting.
+    public var sharedWorldId: String?
+    /// The opponent's club in the shared world (persisted for resume).
+    public var sharedWorldOpponentClubId: UUID?
+
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the
     /// whole index is rebuilt when one is wrong, so it can't go stale.
@@ -7493,6 +7498,8 @@ public final class GameState: Codable {
         case preferredLineup
         case lastFinanceSnapshot
         case lastInternationalReport
+        case sharedWorldId
+        case sharedWorldOpponentClubId
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -7563,6 +7570,8 @@ public final class GameState: Codable {
         try container.encode(preferredLineup, forKey: .preferredLineup)
         try container.encodeIfPresent(lastFinanceSnapshot, forKey: .lastFinanceSnapshot)
         try container.encodeIfPresent(lastInternationalReport, forKey: .lastInternationalReport)
+        try container.encodeIfPresent(sharedWorldId, forKey: .sharedWorldId)
+        try container.encodeIfPresent(sharedWorldOpponentClubId, forKey: .sharedWorldOpponentClubId)
     }
     
     public required init(from decoder: Decoder) throws {
@@ -7638,6 +7647,8 @@ public final class GameState: Codable {
         self.preferredLineup = try container.decodeIfPresent([UUID].self, forKey: .preferredLineup) ?? []
         self.lastFinanceSnapshot = try? container.decodeIfPresent(FinanceLedger.self, forKey: .lastFinanceSnapshot)
         self.lastInternationalReport = try container.decodeIfPresent(InternationalReport.self, forKey: .lastInternationalReport)
+        self.sharedWorldId = try container.decodeIfPresent(String.self, forKey: .sharedWorldId)
+        self.sharedWorldOpponentClubId = try container.decodeIfPresent(UUID.self, forKey: .sharedWorldOpponentClubId)
         // Saves written before this flag existed: any save with a user club, or
         // a manager career (possibly between jobs), is a real career.
         // (Re-decoded into locals: reading `self` properties is not allowed until

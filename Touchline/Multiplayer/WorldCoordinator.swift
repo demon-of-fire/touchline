@@ -68,6 +68,7 @@ public final class WorldCoordinator {
         worldId = UUID().uuidString
         do {
             try await worldSync.upload(gameState: gs, worldId: worldId)
+            gs.sharedWorldId = worldId
             worldSync.sendWorldReady(worldId: worldId)
             phase = .pickingClubs
             statusMessage = "Pick your club."
@@ -88,6 +89,7 @@ public final class WorldCoordinator {
             let downloaded = try await worldSync.download(worldId: worldId)
             await MainActor.run {
                 applyDownloadedState(downloaded)
+                gameState?.sharedWorldId = worldId
                 phase = .pickingClubs
                 statusMessage = "Pick your club."
             }
@@ -97,15 +99,45 @@ public final class WorldCoordinator {
         }
     }
 
+    /// Resume from a previously saved shared world. Both players join a room,
+    /// then the host re-uploads the latest save so the guest can download it.
+    /// Both sides skip club picking since clubs are already chosen.
+    public func resumeFromSave() async {
+        guard let gs = gameState, let savedId = gs.sharedWorldId else { return }
+        worldId = savedId
+        opponentClubId = gs.sharedWorldOpponentClubId
+        if let oid = opponentClubId, let club = gs.clubs.first(where: { $0.id == oid }) {
+            opponentClubName = club.name
+        }
+        myClubChosen = true
+        opponentClubChosen = true
+
+        if iAmHost {
+            phase = .syncing
+            statusMessage = "Uploading latest save..."
+            do {
+                try await worldSync.upload(gameState: gs, worldId: worldId)
+                worldSync.sendWorldReady(worldId: worldId)
+                // Go straight to waiting for the guest's club selection message
+                // (which doubles as "I'm ready" on resume).
+                phase = .waitingForOpponent
+                statusMessage = "Waiting for friend to reconnect..."
+            } catch {
+                errorMessage = "Upload failed: \(error.localizedDescription)"
+                phase = .lobby
+            }
+        } else {
+            phase = .waitingForOpponent
+            statusMessage = "Waiting for host to upload save..."
+        }
+    }
+
     // MARK: - Game Flow (called by the normal dashboard/match flow)
 
-    /// Whether the user can advance the calendar right now.
     public var canAdvance: Bool {
         phase == .myTurn
     }
 
-    /// Called by the dashboard's Continue flow instead of the normal advanceCalendarOneDay.
-    /// Returns the CalendarStep so the dashboard can react normally.
     public func advanceOneDay() -> GameState.CalendarStep? {
         guard phase == .myTurn, let gs = gameState else { return nil }
         let step = gs.advanceCalendarOneDay()
@@ -124,17 +156,16 @@ public final class WorldCoordinator {
         return step
     }
 
-    /// Called after advanceCalendar/advanceToMatchOrDeadline when the user
-    /// finishes their turn without hitting a match day.
     public func passTurn() {
-        let results = collectDayResults(gameState!)
+        guard let gs = gameState else { return }
+        let results = collectDayResults(gs)
         worldSync.sendDayResult(results)
         worldSync.sendTurnPassed()
         phase = .waitingForOpponent
         statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
+        saveToServer(gs)
     }
 
-    /// Called when the user finishes a match (played or simulated).
     public func finishedMatch() {
         guard let gs = gameState else { return }
         gs.finishMatchweekAfterUserMatch()
@@ -144,6 +175,7 @@ public final class WorldCoordinator {
         phase = .waitingForOpponent
         currentDate = gs.season.currentDate
         statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
+        saveToServer(gs)
     }
 
     // MARK: - Message Handling
@@ -151,13 +183,24 @@ public final class WorldCoordinator {
     private func handle(_ message: MultiplayerMessage) {
         switch message {
         case .worldReady(let id):
+            let isResume = myClubChosen && opponentClubChosen
             worldId = id
+            gameState?.sharedWorldId = id
             if !iAmHost {
-                Task { await downloadWorld() }
+                Task {
+                    await downloadWorld()
+                    if isResume {
+                        await MainActor.run {
+                            worldSync.sendClubSelected(clubId: gameState?.userClubId ?? UUID())
+                            checkBothReady()
+                        }
+                    }
+                }
             }
 
         case .worldClubSelected(let clubId):
             opponentClubId = clubId
+            gameState?.sharedWorldOpponentClubId = clubId
             if let gs = gameState, let club = gs.clubs.first(where: { $0.id == clubId }) {
                 opponentClubName = club.name
             }
@@ -198,6 +241,19 @@ public final class WorldCoordinator {
         if let gs = gameState {
             currentDate = gs.season.currentDate
             gs.currentScreen = .dashboard
+            try? SaveManager.shared.autoSave(gameState: gs)
+        }
+    }
+
+    private func saveToServer(_ gs: GameState) {
+        guard !worldId.isEmpty else { return }
+        Task {
+            do {
+                try await worldSync.upload(gameState: gs, worldId: worldId)
+            } catch {
+                // Best effort. Local save is the safety net.
+            }
+            try? SaveManager.shared.autoSave(gameState: gs)
         }
     }
 
