@@ -39,6 +39,7 @@ func main() {
 	mux.HandleFunc("PUT /worlds/{id}", handlePutWorld)
 	mux.HandleFunc("GET /worlds/{id}", handleGetWorld)
 	mux.HandleFunc("DELETE /worlds/{id}", handleDeleteWorld)
+	mux.HandleFunc("GET /worlds/{id}/ws", handleWorldWS)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
 	})
@@ -177,6 +178,104 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			case other.send <- msg:
 			default:
 				// Drop if channel is full (back-pressure).
+			}
+		}
+	}
+}
+
+// GET /worlds/:id/ws?name=Player
+// Auto-creates a room for this world ID. Both players connect here to resume.
+func handleWorldWS(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validWorldID(id) {
+		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		name = "Player"
+	}
+
+	roomKey := "world:" + id
+	room := rooms.getOrCreate(roomKey)
+
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("upgrade error: %v", err)
+		return
+	}
+
+	client := &Client{conn: conn, name: name, send: make(chan []byte, 64)}
+	slot, err := room.addClient(client)
+	if err != nil {
+		conn.WriteJSON(map[string]string{"type": "roomFull"})
+		conn.Close()
+		return
+	}
+
+	role := "host"
+	if slot == 1 {
+		role = "guest"
+	}
+	conn.WriteJSON(map[string]string{"type": "hello", "name": name, "role": role})
+
+	if other := room.other(client); other != nil {
+		other.conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": name})
+		conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": other.name})
+	}
+
+	if slot == 1 {
+		for _, msg := range room.drainBuffer() {
+			client.send <- msg
+		}
+	}
+
+	go func() {
+		defer conn.Close()
+		for msg := range client.send {
+			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		}
+	}()
+
+	conn.SetReadDeadline(time.Now().Add(pongTimeout))
+	conn.SetPongHandler(func(string) error {
+		conn.SetReadDeadline(time.Now().Add(pongTimeout))
+		return nil
+	})
+
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}()
+
+	defer func() {
+		room.removeClient(client)
+		close(client.send)
+		if other := room.other(client); other != nil {
+			other.conn.WriteJSON(map[string]string{"type": "opponentLeft"})
+		}
+	}()
+
+	for {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		conn.SetReadDeadline(time.Now().Add(pongTimeout))
+		room.pushBuffer(msg)
+		if other := room.other(client); other != nil {
+			select {
+			case other.send <- msg:
+			default:
 			}
 		}
 	}

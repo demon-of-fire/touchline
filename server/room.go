@@ -132,6 +132,12 @@ func (rm *RoomManager) get(code string) *Room {
 	return v.(*Room)
 }
 
+func (rm *RoomManager) getOrCreate(key string) *Room {
+	r := newRoom(key)
+	v, _ := rm.rooms.LoadOrStore(key, r)
+	return v.(*Room)
+}
+
 func (rm *RoomManager) cleanup() {
 	rm.rooms.Range(func(key, value any) bool {
 		r := value.(*Room)

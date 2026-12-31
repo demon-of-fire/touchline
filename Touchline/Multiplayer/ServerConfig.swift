@@ -21,4 +21,13 @@ public enum ServerConfig {
     static func worldURL(id: String) -> URL {
         URL(string: "\(baseURL)/worlds/\(id)")!
     }
+
+    static func worldWSURL(id: String, name: String) -> URL {
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        let scheme = baseURL.hasPrefix("https") ? "wss" : "ws"
+        let host = baseURL
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        return URL(string: "\(scheme)://\(host)/worlds/\(id)/ws?name=\(encoded)")!
+    }
 }

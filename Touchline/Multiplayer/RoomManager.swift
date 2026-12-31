@@ -16,6 +16,7 @@ public final class RoomManager: @unchecked Sendable {
     public private(set) var role: PlayerRole?
     public private(set) var opponentName: String?
     public var playerName: String = "Player"
+    private var connectedWorldId: String?
 
     private var webSocket: URLSessionWebSocketTask?
     private var session: URLSession?
@@ -69,6 +70,22 @@ public final class RoomManager: @unchecked Sendable {
         roomCode = code
         role = .guest
         try await connectWebSocket(code: code)
+    }
+
+    public func connectToWorld(id: String) async throws {
+        state = .connecting
+        connectedWorldId = id
+        role = nil
+        let url = ServerConfig.worldWSURL(id: id, name: playerName)
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        session = URLSession(configuration: config)
+        webSocket = session!.webSocketTask(with: url)
+        webSocket!.resume()
+        reconnectAttempts = 0
+        state = .connected
+        startReceiving()
+        startPinging()
     }
 
     public func send(_ message: MultiplayerMessage) {
@@ -173,8 +190,7 @@ public final class RoomManager: @unchecked Sendable {
     }
 
     private func attemptReconnect() async {
-        guard reconnectAttempts < maxReconnectAttempts,
-              let code = roomCode else {
+        guard reconnectAttempts < maxReconnectAttempts else {
             state = .error("Connection lost")
             return
         }
@@ -183,7 +199,13 @@ public final class RoomManager: @unchecked Sendable {
         state = .connecting
         try? await Task.sleep(for: .seconds(delay))
         do {
-            try await connectWebSocket(code: code)
+            if let wid = connectedWorldId {
+                try await connectToWorld(id: wid)
+            } else if let code = roomCode {
+                try await connectWebSocket(code: code)
+            } else {
+                state = .error("Connection lost")
+            }
         } catch {
             await attemptReconnect()
         }

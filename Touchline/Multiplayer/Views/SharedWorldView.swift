@@ -4,8 +4,10 @@ public struct SharedWorldView: View {
     @Environment(GameState.self) private var gameState
     @State private var room = RoomManager()
     @State private var coordinator: WorldCoordinator?
-    @State private var roomCodeInput = ""
+    @State private var worlds: [SharedWorldInfo] = []
     @State private var errorMessage: String?
+    @State private var showingNewWorld = false
+    @State private var selectedDatapack: String?
 
     private var phase: WorldCoordinator.Phase {
         coordinator?.phase ?? .lobby
@@ -15,21 +17,12 @@ public struct SharedWorldView: View {
         ScrollView {
             VStack(spacing: 18) {
                 SetupStepHeader(title: "Shared World",
-                                subtitle: "Two managers, one world. Each picks a different club and plays through the season together.")
+                                subtitle: "Two managers, one world.")
 
-                if coordinator == nil {
-                    lobbySection
+                if coordinator != nil {
+                    activeSection
                 } else {
-                    switch phase {
-                    case .lobby:
-                        waitingSection
-                    case .pickingClubs:
-                        clubPickSection
-                    case .syncing:
-                        syncingSection
-                    default:
-                        EmptyView()
-                    }
+                    worldListSection
                 }
 
                 if let err = errorMessage ?? coordinator?.errorMessage {
@@ -53,116 +46,121 @@ public struct SharedWorldView: View {
             .padding(.bottom, 32)
         }
         .stadiumBackground()
+        .onAppear { worlds = SharedWorldStore.shared.loadAll() }
     }
 
-    private var hasExistingWorld: Bool {
-        gameState.sharedWorldId != nil
-    }
+    // MARK: - World List
 
-    // MARK: - Lobby
-
-    private var lobbySection: some View {
+    private var worldListSection: some View {
         VStack(spacing: 14) {
-            SetupTextField(title: "Your Name", text: $room.playerName)
-
-            if hasExistingWorld {
-                resumeSection
+            if worlds.isEmpty && !showingNewWorld {
+                Text("No shared worlds yet")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
             }
 
-            Button {
-                Task {
-                    do {
-                        try await room.createRoom()
-                        let c = WorldCoordinator(room: room, gameState: gameState)
-                        coordinator = c
-                        gameState.worldCoordinator = c
-                        c.start()
-                    } catch {
-                        errorMessage = "Could not create room."
-                    }
-                }
-            } label: {
-                MenuRowLabel(icon: "plus.circle.fill",
-                             title: hasExistingWorld ? "New World" : "Host World",
-                             detail: "Create a room using your current save")
+            ForEach(worlds) { world in
+                worldRow(world)
             }
-            .buttonStyle(hasExistingWorld ? .gfOutline : .gfPrimary)
 
-            HStack(spacing: 10) {
-                TextField("Room Code", text: $roomCodeInput)
-                    .keyboardType(.numberPad)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 160)
-
+            if showingNewWorld {
+                newWorldSetup
+            } else {
                 Button {
-                    Task {
-                        do {
-                            try await room.joinRoom(code: roomCodeInput)
-                            let c = WorldCoordinator(room: room, gameState: gameState)
-                            coordinator = c
-                            gameState.worldCoordinator = c
-                            c.start()
-                            if hasExistingWorld {
-                                await c.resumeFromSave()
-                            }
-                        } catch {
-                            errorMessage = "Could not join room."
-                        }
-                    }
+                    showingNewWorld = true
                 } label: {
-                    Text(hasExistingWorld ? "Rejoin" : "Join")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
+                    MenuRowLabel(icon: "plus.circle.fill",
+                                 title: "New World",
+                                 detail: "Start a shared world from your current save")
                 }
                 .buttonStyle(.gfPrimary)
-                .disabled(roomCodeInput.count < 4)
             }
         }
     }
 
-    // MARK: - Resume existing world
-
-    private var resumeSection: some View {
-        VStack(spacing: 10) {
-            if let opClub = gameState.sharedWorldOpponentClubId,
-               let club = gameState.clubs.first(where: { $0.id == opClub }) {
-                HStack(spacing: 8) {
-                    CrestView(club: club, size: 24)
-                    Text("vs \(club.name)")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(gameState.season.currentDate)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 8)
-            }
-
-            Button {
-                Task {
-                    do {
-                        try await room.createRoom()
-                        let c = WorldCoordinator(room: room, gameState: gameState)
-                        coordinator = c
-                        gameState.worldCoordinator = c
-                        c.start()
-                        await c.resumeFromSave()
-                    } catch {
-                        errorMessage = "Could not create room."
+    private func worldRow(_ world: SharedWorldInfo) -> some View {
+        Button {
+            resumeWorld(world)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(world.myClubName)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(Color(hex: "FFC857"))
+                        Text("vs")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(world.opponentClubName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    HStack(spacing: 8) {
+                        Text(world.lastDate)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        Text("with \(world.opponentPlayerName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } label: {
-                MenuRowLabel(icon: "arrow.clockwise.circle.fill",
-                             title: "Resume World",
-                             detail: "Continue your shared world from where you left off")
+                Spacer()
+                Image(systemName: "play.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color(hex: "FFC857"))
             }
-            .buttonStyle(.gfPrimary)
+            .padding(12)
+            .background(Color.gfNavy.opacity(0.6))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                SharedWorldStore.shared.delete(id: world.id)
+                worlds = SharedWorldStore.shared.loadAll()
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
 
-            Text("Both players must join the same room to resume")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    // MARK: - Resume
+
+    private func resumeWorld(_ world: SharedWorldInfo) {
+        Task {
+            do {
+                let r = RoomManager()
+                r.playerName = room.playerName.isEmpty ? "Player" : room.playerName
+                room = r
+                try await r.connectToWorld(id: world.id)
+                let c = WorldCoordinator(room: r, gameState: gameState)
+                coordinator = c
+                gameState.worldCoordinator = c
+                gameState.sharedWorldId = world.id
+                gameState.sharedWorldOpponentClubId = world.opponentClubId
+                gameState.userClubId = world.myClubId
+                c.start()
+                await c.resumeFromSave()
+            } catch {
+                errorMessage = "Could not connect."
+            }
+        }
+    }
+
+    // MARK: - Active Session (waiting/picking/syncing)
+
+    private var activeSection: some View {
+        VStack(spacing: 14) {
+            switch phase {
+            case .lobby, .waitingForOpponent:
+                waitingSection
+            case .pickingClubs:
+                clubPickSection
+            case .syncing:
+                syncingSection
+            default:
+                EmptyView()
+            }
         }
     }
 
@@ -170,39 +168,101 @@ public struct SharedWorldView: View {
 
     private var waitingSection: some View {
         VStack(spacing: 14) {
-            if let code = room.roomCode {
-                VStack(spacing: 6) {
-                    Text("ROOM CODE")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(Color(hex: "FFC857"))
-                    Text(code)
-                        .font(.system(size: 48, weight: .heavy, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Text("Share this code with your friend")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             if room.opponentName != nil {
                 Text("\(room.opponentName!) joined")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.green)
 
-                if room.role == .host {
+                if room.role == .host && phase == .lobby {
                     Button {
                         Task { await coordinator?.uploadWorld() }
                     } label: {
                         MenuRowLabel(icon: "arrow.up.circle.fill",
-                                     title: "Start Shared World",
-                                     detail: "Upload your save and pick clubs")
+                                     title: "Start",
+                                     detail: "Upload save and pick clubs")
                     }
                     .buttonStyle(.gfPrimary)
                 }
             } else {
                 ProgressView()
                     .tint(.white)
-                Text("Waiting for a friend to join...")
+                Text("Waiting for opponent to join...")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text("They open the same world on their device")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - New World Setup
+
+    private var newWorldSetup: some View {
+        VStack(spacing: 14) {
+            SetupTextField(title: "Your Name", text: $room.playerName)
+
+            let packs = DatapackStore.shared.list()
+            if !packs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DATAPACK")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Color(hex: "FFC857"))
+
+                    ForEach(packs, id: \.self) { name in
+                        Button {
+                            selectedDatapack = (selectedDatapack == name) ? nil : name
+                        } label: {
+                            HStack {
+                                Text(name)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                if selectedDatapack == name {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color(hex: "FFC857"))
+                                }
+                            }
+                            .padding(10)
+                            .background(selectedDatapack == name ? Color.gfNavy.opacity(0.8) : Color.gfNavy.opacity(0.3))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+
+                    if selectedDatapack != nil {
+                        Text("Both players will use this datapack")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Button {
+                Task {
+                    do {
+                        if let pack = selectedDatapack {
+                            DatapackStore.shared.activeName = pack
+                        }
+                        try await room.createRoom()
+                        let c = WorldCoordinator(room: room, gameState: gameState)
+                        coordinator = c
+                        gameState.worldCoordinator = c
+                        c.start()
+                    } catch {
+                        errorMessage = "Could not create room."
+                    }
+                }
+            } label: {
+                MenuRowLabel(icon: "globe",
+                             title: "Create World",
+                             detail: "Share room code with your friend")
+            }
+            .buttonStyle(.gfPrimary)
+
+            Button {
+                showingNewWorld = false
+            } label: {
+                Text("Cancel")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
