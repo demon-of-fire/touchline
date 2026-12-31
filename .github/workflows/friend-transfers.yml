@@ -9,6 +9,7 @@ on:
       - 'Touchline/App/FriendTransferCheck.swift'
       - 'TouchlineUITests/FriendTransferTests.swift'
       - '.github/workflows/friend-transfers.yml'
+  workflow_dispatch:
 
 concurrency:
   group: friend-${{ github.ref }}
@@ -32,7 +33,7 @@ jobs:
           set -o pipefail
           xcodebuild test -project Touchline.xcodeproj -scheme Touchline -destination "id=$ID" \
             -only-testing:TouchlineUITests/FriendTransferTests CODE_SIGNING_ALLOWED=NO \
-            | grep -E "error:|warning: unre|Test Case|FRIEND|Fatal|\*\*|failed" 
+            | grep -E "error:|warning: unre|Test Case|FRIEND|Fatal|\*\*|failed"
       - name: Show why the app stopped
         if: failure()
         run: xcrun simctl spawn booted log show --last 10m --predicate 'eventMessage CONTAINS "FRIEND"' --style compact | tail -5 || true

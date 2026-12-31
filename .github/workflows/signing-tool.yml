@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/signing-tool.yml'
       - 'server/updates.go'
+  workflow_dispatch:
 
 permissions:
   contents: read
