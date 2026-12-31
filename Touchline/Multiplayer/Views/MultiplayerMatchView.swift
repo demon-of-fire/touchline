@@ -235,6 +235,16 @@ public struct MultiplayerMatchView: View {
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.gfPrimary)
+
+                Button {
+                    coord.simulateFullMatch(allClubs: gameState.clubs)
+                } label: {
+                    Text("Simulate")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.gfOutline)
             }
 
             HStack(spacing: 12) {
@@ -265,6 +275,19 @@ public struct MultiplayerMatchView: View {
                     }
                     .buttonStyle(.gfOutline)
                     .accessibilityLabel("Make substitutions and tactical changes")
+                }
+
+                if case .paused = coord.phase {
+                    Button {
+                        coord.simulateFullMatch(allClubs: gameState.clubs)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "forward.frame.fill")
+                            Text("Sim")
+                        }
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.gfOutline)
                 }
 
                 Picker("Speed", selection: Binding(

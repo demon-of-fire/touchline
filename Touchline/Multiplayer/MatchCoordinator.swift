@@ -108,6 +108,44 @@ public final class MatchCoordinator {
         startTicker()
     }
 
+    public func simulateFullMatch(allClubs: [Club]) {
+        guard role == .host else { return }
+
+        if paused == nil {
+            guard let mine = myClub,
+                  let oppId = opponentClubId,
+                  var away = allClubs.first(where: { $0.id == oppId }) else { return }
+            var home = mine
+            var cfg = MatchEngine.SimulationConfig(
+                neutralVenue: true, matchWeek: 1,
+                competition: "Friendly (1v1)", date: currentDateString(),
+                isKnockout: false)
+            cfg.narrate = true
+            homeClub = home
+            awayClub = away
+            config = cfg
+            guard let kickoff = MatchEngine.kickOff(home: &home, away: &away, config: cfg) else { return }
+            paused = kickoff
+            homeClub = home
+            awayClub = away
+        }
+
+        guard var p = paused, var home = homeClub, var away = awayClub, let cfg = config else { return }
+        ticker?.cancel()
+        let result = MatchEngine.resume(p, home: &home, away: &away, config: cfg)
+        homeClub = home
+        awayClub = away
+        self.paused = nil
+        matchResult = result
+        matchEvents = result.events
+        latestSnapshot = result
+        currentMinute = 90
+        phase = .finished
+        if let data = try? encoder.encode(result) {
+            room.send(.matchFinished(resultJSON: data))
+        }
+    }
+
     public func pauseMatch(reason: String = "Manager's call") {
         guard role == .host else { return }
         ticker?.cancel()

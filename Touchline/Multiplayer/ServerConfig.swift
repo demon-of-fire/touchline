@@ -4,7 +4,7 @@ public enum ServerConfig {
     #if DEBUG
     public static var baseURL = "http://localhost:8080"
     #else
-    public static var baseURL = "https://141-147-84-40.sslip.io"
+    public static var baseURL = "https://132-145-17-30.sslip.io"
     #endif
 
     static var roomsURL: URL { URL(string: "\(baseURL)/rooms")! }

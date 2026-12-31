@@ -288,9 +288,27 @@ public struct SharedWorldView: View {
             } label: {
                 MenuRowLabel(icon: "sportscourt.fill",
                              title: "Play Match",
-                             detail: "Play your fixture for today")
+                             detail: "Play your fixture live")
             }
             .buttonStyle(.gfPrimary)
+
+            Button {
+                simulateMyMatch()
+            } label: {
+                MenuRowLabel(icon: "forward.frame.fill",
+                             title: "Simulate Match",
+                             detail: "Get an instant result")
+            }
+            .buttonStyle(.gfOutline)
+        }
+    }
+
+    private func simulateMyMatch() {
+        guard let fixtureId = gameState.activeMatchFixtureId ?? gameState.todaysUserFixture?.id else { return }
+        gameState.applyTeamTalkIfNeeded()
+        if gameState.simulateFixture(id: fixtureId) {
+            coordinator?.finishedMatch()
+            gameState.currentScreen = .postMatch
         }
     }
 

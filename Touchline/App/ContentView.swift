@@ -111,6 +111,8 @@ public struct ContentView: View {
                 RoomView()
             case .multiplayerMatch:
                 MultiplayerMatchView()
+            case .sharedWorld:
+                SharedWorldView()
             }
             }
             .stadiumBackground()
