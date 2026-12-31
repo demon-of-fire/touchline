@@ -3,38 +3,42 @@ import SwiftUI
 public struct SharedWorldView: View {
     @Environment(GameState.self) private var gameState
     @State private var room = RoomManager()
-    @State private var worldSync: WorldSync?
-    @State private var worldId: String = ""
-    @State private var opponentClubId: UUID?
-    @State private var phase: Phase = .setup
+    @State private var coordinator: WorldCoordinator?
+    @State private var roomCodeInput = ""
     @State private var errorMessage: String?
-    @State private var isSyncing = false
 
-    enum Phase {
-        case setup
-        case connected
-        case pickClubs
-        case playing
+    private var phase: WorldCoordinator.Phase {
+        coordinator?.phase ?? .lobby
     }
 
     public var body: some View {
         ScrollView {
             VStack(spacing: 18) {
                 SetupStepHeader(title: "Shared World",
-                                subtitle: "Two managers, one world. Each picks a different club and takes turns advancing the calendar.")
+                                subtitle: "Two managers, one world. Pick different clubs and take turns advancing the season.")
 
-                switch phase {
-                case .setup:
-                    setupSection
-                case .connected:
-                    connectedSection
-                case .pickClubs:
-                    clubPickSection
-                case .playing:
-                    playingSection
+                if coordinator == nil {
+                    lobbySection
+                } else {
+                    switch phase {
+                    case .lobby:
+                        waitingSection
+                    case .pickingClubs:
+                        clubPickSection
+                    case .syncing:
+                        syncingSection
+                    case .myTurn:
+                        myTurnSection
+                    case .waitingForOpponent:
+                        waitingTurnSection
+                    case .matchDay:
+                        matchDaySection
+                    case .seasonOver:
+                        seasonOverSection
+                    }
                 }
 
-                if let err = errorMessage {
+                if let err = errorMessage ?? coordinator?.errorMessage {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -43,9 +47,11 @@ public struct SharedWorldView: View {
 
                 Button {
                     room.disconnect()
+                    coordinator = nil
+                    gameState.worldCoordinator = nil
                     gameState.currentScreen = .multiplayer
                 } label: {
-                    MenuRowLabel(icon: "chevron.left", title: "Back", detail: nil)
+                    MenuRowLabel(icon: "chevron.left", title: "Leave", detail: nil)
                 }
                 .buttonStyle(.gfOutline)
             }
@@ -53,11 +59,11 @@ public struct SharedWorldView: View {
             .padding(.bottom, 32)
         }
         .stadiumBackground()
-        .navigationTitle("Shared World")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var setupSection: some View {
+    // MARK: - Lobby (not connected yet)
+
+    private var lobbySection: some View {
         VStack(spacing: 14) {
             SetupTextField(title: "Your Name", text: $room.playerName)
 
@@ -65,8 +71,10 @@ public struct SharedWorldView: View {
                 Task {
                     do {
                         try await room.createRoom()
-                        worldSync = WorldSync(room: room)
-                        phase = .connected
+                        let c = WorldCoordinator(room: room, gameState: gameState)
+                        coordinator = c
+                        gameState.worldCoordinator = c
+                        c.start()
                     } catch {
                         errorMessage = "Could not create room."
                     }
@@ -74,35 +82,43 @@ public struct SharedWorldView: View {
             } label: {
                 MenuRowLabel(icon: "plus.circle.fill",
                              title: "Host World",
-                             detail: "Create a room and upload your save")
+                             detail: "Create a room using your current save")
             }
             .buttonStyle(.gfPrimary)
 
-            Button {
-                Task {
-                    do {
-                        try await room.joinRoom(code: worldId)
-                        worldSync = WorldSync(room: room)
-                        phase = .connected
-                    } catch {
-                        errorMessage = "Could not join room."
-                    }
-                }
-            } label: {
-                MenuRowLabel(icon: "person.badge.plus",
-                             title: "Join World",
-                             detail: "Enter a room code to join")
-            }
-            .buttonStyle(.gfOutline)
+            HStack(spacing: 10) {
+                TextField("Room Code", text: $roomCodeInput)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 160)
 
-            TextField("Room Code", text: $worldId)
-                .keyboardType(.numberPad)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 200)
+                Button {
+                    Task {
+                        do {
+                            try await room.joinRoom(code: roomCodeInput)
+                            let c = WorldCoordinator(room: room, gameState: gameState)
+                            coordinator = c
+                            gameState.worldCoordinator = c
+                            c.start()
+                        } catch {
+                            errorMessage = "Could not join room."
+                        }
+                    }
+                } label: {
+                    Text("Join")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.gfPrimary)
+                .disabled(roomCodeInput.count < 4)
+            }
         }
     }
 
-    private var connectedSection: some View {
+    // MARK: - Waiting for opponent
+
+    private var waitingSection: some View {
         VStack(spacing: 14) {
             if let code = room.roomCode {
                 VStack(spacing: 6) {
@@ -112,43 +128,71 @@ public struct SharedWorldView: View {
                     Text(code)
                         .font(.system(size: 48, weight: .heavy, design: .monospaced))
                         .foregroundStyle(.white)
+                    Text("Share this code with your friend")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
             if room.opponentName != nil {
-                Button {
-                    phase = .pickClubs
-                } label: {
-                    MenuRowLabel(icon: "sportscourt.fill",
-                                 title: "Pick Clubs",
-                                 detail: "Choose which club each of you manages")
+                Text("\(room.opponentName!) joined")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.green)
+
+                if room.role == .host {
+                    Button {
+                        Task { await coordinator?.uploadWorld() }
+                    } label: {
+                        MenuRowLabel(icon: "arrow.up.circle.fill",
+                                     title: "Start Shared World",
+                                     detail: "Upload your save and pick clubs")
+                    }
+                    .buttonStyle(.gfPrimary)
                 }
-                .buttonStyle(.gfPrimary)
             } else {
-                Text("Waiting for your friend to join...")
+                ProgressView()
+                    .tint(.white)
+                Text("Waiting for a friend to join...")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
+    // MARK: - Club picking
+
     private var clubPickSection: some View {
         VStack(spacing: 14) {
-            Text("Pick a club that is not your opponent's.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text("Pick a club to manage")
+                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white)
 
-            ForEach(gameState.clubs.sorted(by: { $0.reputation > $1.reputation }).prefix(20)) { club in
-                let isOpponent = club.id == opponentClubId
+            if let opName = coordinator?.opponentClubName {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.fill")
+                        .foregroundStyle(Color(hex: "FFC857"))
+                    Text("\(room.opponentName ?? "Opponent") chose \(opName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ForEach(gameState.clubs.sorted(by: { $0.reputation > $1.reputation }).prefix(30), id: \.id) { club in
+                let isOpponent = club.id == coordinator?.opponentClubId
                 let isMine = club.id == gameState.userClubId
                 Button {
-                    gameState.userClubId = club.id
-                    worldSync?.sendClubSelected(clubId: club.id)
+                    coordinator?.selectClub(club.id)
                 } label: {
                     HStack {
                         CrestView(club: club, size: 32)
-                        Text(club.name)
-                            .foregroundStyle(isMine ? Color(hex: "FFC857") : .white)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(club.name)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(isMine ? Color(hex: "FFC857") : .white)
+                            Text(club.leagueTier.displayName)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                         if isMine {
                             Image(systemName: "checkmark.circle.fill")
@@ -164,40 +208,136 @@ public struct SharedWorldView: View {
                 .disabled(isOpponent)
                 .opacity(isOpponent ? 0.5 : 1)
             }
-
-            if gameState.userClubId != nil {
-                Button {
-                    phase = .playing
-                } label: {
-                    Text("Start Season")
-                        .font(.system(size: 16, weight: .heavy, design: .rounded))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.gfPrimary)
-            }
         }
     }
 
-    private var playingSection: some View {
-        VStack(spacing: 14) {
-            Text("Shared World in progress.")
-                .font(.system(size: 18, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
+    // MARK: - Syncing
 
-            Text("Advance the calendar from your Dashboard. Your opponent's results will sync automatically.")
+    private var syncingSection: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .tint(.white)
+            Text(coordinator?.statusMessage ?? "Syncing...")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        }
+    }
+
+    // MARK: - My Turn
+
+    private var myTurnSection: some View {
+        VStack(spacing: 14) {
+            turnHeader
+
+            if let fixture = gameState.nextUserFixture {
+                VStack(spacing: 4) {
+                    Text("Next match: \(fixture.date)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let opponent = gameState.club(withId: fixture.opponentId(for: gameState.userClubId!) ?? UUID()) {
+                        Text("vs \(opponent.name)")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
 
             Button {
-                gameState.currentScreen = .dashboard
+                coordinator?.advanceOneDay()
             } label: {
-                MenuRowLabel(icon: "house.fill",
-                             title: "Go to Dashboard",
-                             detail: "Manage your club and advance the season")
+                MenuRowLabel(icon: "forward.fill",
+                             title: "Advance Day",
+                             detail: "Simulate one day and pass turn")
+            }
+            .buttonStyle(.gfPrimary)
+
+            dashboardLink
+        }
+    }
+
+    // MARK: - Waiting for opponent's turn
+
+    private var waitingTurnSection: some View {
+        VStack(spacing: 14) {
+            turnHeader
+
+            ProgressView()
+                .tint(.white)
+            Text(coordinator?.statusMessage ?? "Waiting...")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            dashboardLink
+        }
+    }
+
+    // MARK: - Match Day
+
+    private var matchDaySection: some View {
+        VStack(spacing: 14) {
+            turnHeader
+
+            Text("Match Day!")
+                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                .foregroundStyle(Color(hex: "FFC857"))
+
+            Button {
+                if gameState.selectTodaysUserFixture() {
+                    gameState.currentScreen = .matchDay
+                }
+            } label: {
+                MenuRowLabel(icon: "sportscourt.fill",
+                             title: "Play Match",
+                             detail: "Play your fixture for today")
             }
             .buttonStyle(.gfPrimary)
         }
+    }
+
+    // MARK: - Season Over
+
+    private var seasonOverSection: some View {
+        VStack(spacing: 14) {
+            Text("Season Complete")
+                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                .foregroundStyle(Color(hex: "FFC857"))
+
+            Text("The season is over. Check the standings!")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - Shared components
+
+    private var turnHeader: some View {
+        VStack(spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(gameState.userClub?.name ?? "Your Club")
+                        .font(.system(size: 16, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("vs \(coordinator?.opponentClubName ?? "Opponent")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(coordinator?.currentDate ?? "")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(hex: "FFC857"))
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private var dashboardLink: some View {
+        Button {
+            gameState.currentScreen = .dashboard
+        } label: {
+            MenuRowLabel(icon: "house.fill",
+                         title: "Dashboard",
+                         detail: "Manage tactics, transfers, squad")
+        }
+        .buttonStyle(.gfOutline)
     }
 }

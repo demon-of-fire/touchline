@@ -29,7 +29,7 @@ public struct MultiplayerMenuView: View {
 
                     Button {
                         mode = .sharedWorld
-                        gameState.currentScreen = .multiplayerLobby
+                        gameState.currentScreen = .sharedWorld
                     } label: {
                         MenuRowLabel(icon: "globe",
                                      title: "Shared World",

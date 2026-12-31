@@ -252,6 +252,8 @@ public final class GameState: Codable {
 
     /// Multiplayer match coordinator (not saved).
     @ObservationIgnored public var multiplayerCoordinator: MatchCoordinator?
+    /// Shared world coordinator (not saved).
+    @ObservationIgnored public var worldCoordinator: WorldCoordinator?
 
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the

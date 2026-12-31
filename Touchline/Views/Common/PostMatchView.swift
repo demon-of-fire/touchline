@@ -802,7 +802,12 @@ public struct PostMatchView: View {
                 CrowdAtmosphere.shared.silenceAll()
                 SoundManager.shared.stopAll()
                 gameState.closeFinishedMatch()
-                gameState.currentScreen = .dashboard
+                if let wc = gameState.worldCoordinator {
+                    wc.finishedMatch()
+                    gameState.currentScreen = .sharedWorld
+                } else {
+                    gameState.currentScreen = .dashboard
+                }
             } label: {
                 Text("Continue")
                     .font(.headline)

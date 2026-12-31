@@ -1595,6 +1595,7 @@ public enum AppScreen: Hashable, Codable {
     case multiplayer
     case multiplayerLobby
     case multiplayerMatch
+    case sharedWorld
 
     private enum CodingKeys: String, CodingKey {
         case screenType
@@ -1671,6 +1672,8 @@ public enum AppScreen: Hashable, Codable {
             try container.encode("multiplayerLobby", forKey: .screenType)
         case .multiplayerMatch:
             try container.encode("multiplayerMatch", forKey: .screenType)
+        case .sharedWorld:
+            try container.encode("sharedWorld", forKey: .screenType)
         }
     }
     

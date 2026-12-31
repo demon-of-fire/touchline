@@ -407,6 +407,7 @@ public struct DashboardView: View {
     // MARK: Primary action
 
     private var primaryTitle: String {
+        if gameState.worldCoordinator != nil { return "Back to Shared World" }
         if gameState.isEndOfSeason { return "Start New Season" }
         if let fixture = gameState.todaysUserFixture, let opponent = opponent(of: fixture) {
             return "Play vs \(opponent.name)"
@@ -430,6 +431,10 @@ public struct DashboardView: View {
     }
 
     private func primaryAction() {
+        if gameState.worldCoordinator != nil {
+            gameState.currentScreen = .sharedWorld
+            return
+        }
         if gameState.isEndOfSeason {
             // The season in review first; its button starts the next one.
             if gameState.lastSeasonReview != nil {
