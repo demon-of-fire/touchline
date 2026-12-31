@@ -7,7 +7,9 @@ public struct SharedWorldView: View {
     @State private var worlds: [SharedWorldInfo] = []
     @State private var errorMessage: String?
     @State private var showingNewWorld = false
-    @State private var selectedDatapack: String?
+    @State private var showingJoinWorld = false
+    @State private var joinCode = ""
+    @State private var selectedDatapack: String = "Default"
 
     private var phase: WorldCoordinator.Phase {
         coordinator?.phase ?? .lobby
@@ -66,15 +68,26 @@ public struct SharedWorldView: View {
 
             if showingNewWorld {
                 newWorldSetup
+            } else if showingJoinWorld {
+                joinWorldSetup
             } else {
                 Button {
                     showingNewWorld = true
                 } label: {
                     MenuRowLabel(icon: "plus.circle.fill",
                                  title: "New World",
-                                 detail: "Start a shared world from your current save")
+                                 detail: "Create and host a shared career")
                 }
                 .buttonStyle(.gfPrimary)
+
+                Button {
+                    showingJoinWorld = true
+                } label: {
+                    MenuRowLabel(icon: "person.badge.plus",
+                                 title: "Join World",
+                                 detail: "Enter a code from your friend")
+                }
+                .buttonStyle(.gfOutline)
             }
         }
     }
@@ -168,6 +181,21 @@ public struct SharedWorldView: View {
 
     private var waitingSection: some View {
         VStack(spacing: 14) {
+            if let code = room.roomCode {
+                VStack(spacing: 4) {
+                    Text("ROOM CODE")
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Color(hex: "FFC857"))
+                    Text(code)
+                        .font(.system(size: 32, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Text("Share this with your friend")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+
             if room.opponentName != nil {
                 Text("\(room.opponentName!) joined")
                     .font(.system(size: 15, weight: .semibold))
@@ -179,7 +207,7 @@ public struct SharedWorldView: View {
                     } label: {
                         MenuRowLabel(icon: "arrow.up.circle.fill",
                                      title: "Start",
-                                     detail: "Upload save and pick clubs")
+                                     detail: "Begin and pick clubs")
                     }
                     .buttonStyle(.gfPrimary)
                 }
@@ -203,45 +231,53 @@ public struct SharedWorldView: View {
             SetupTextField(title: "Your Name", text: $room.playerName)
 
             let packs = DatapackStore.shared.list()
-            if !packs.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("DATAPACK")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(Color(hex: "FFC857"))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("DATAPACK")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(hex: "FFC857"))
 
-                    ForEach(packs, id: \.self) { name in
-                        Button {
-                            selectedDatapack = (selectedDatapack == name) ? nil : name
-                        } label: {
-                            HStack {
-                                Text(name)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.white)
-                                Spacer()
-                                if selectedDatapack == name {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color(hex: "FFC857"))
-                                }
-                            }
-                            .padding(10)
-                            .background(selectedDatapack == name ? Color.gfNavy.opacity(0.8) : Color.gfNavy.opacity(0.3))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                Menu {
+                    Button {
+                        selectedDatapack = "Default"
+                    } label: {
+                        if selectedDatapack == "Default" {
+                            Label("Default", systemImage: "checkmark")
+                        } else {
+                            Text("Default")
                         }
                     }
-
-                    if selectedDatapack != nil {
-                        Text("Both players will use this datapack")
-                            .font(.caption2)
+                    ForEach(packs, id: \.self) { name in
+                        Button {
+                            selectedDatapack = name
+                        } label: {
+                            if selectedDatapack == name {
+                                Label(name, systemImage: "checkmark")
+                            } else {
+                                Text(name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(selectedDatapack)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .padding(12)
+                    .background(Color.gfNavy.opacity(0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
             }
 
             Button {
                 Task {
                     do {
-                        if let pack = selectedDatapack {
-                            DatapackStore.shared.activeName = pack
+                        if selectedDatapack != "Default" {
+                            DatapackStore.shared.activeName = selectedDatapack
                         }
                         try await room.createRoom()
                         let c = WorldCoordinator(room: room, gameState: gameState)
@@ -269,6 +305,56 @@ public struct SharedWorldView: View {
         }
     }
 
+    // MARK: - Join World
+
+    private var joinWorldSetup: some View {
+        VStack(spacing: 14) {
+            SetupTextField(title: "Your Name", text: $room.playerName)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("ROOM CODE")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(hex: "FFC857"))
+                TextField("6-digit code", text: $joinCode)
+                    .keyboardType(.numberPad)
+                    .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .background(Color.gfNavy.opacity(0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            Button {
+                Task {
+                    do {
+                        try await room.joinRoom(code: joinCode)
+                        let c = WorldCoordinator(room: room, gameState: gameState)
+                        coordinator = c
+                        gameState.worldCoordinator = c
+                        c.start()
+                    } catch {
+                        errorMessage = "Could not join. Check the code."
+                    }
+                }
+            } label: {
+                MenuRowLabel(icon: "globe",
+                             title: "Join",
+                             detail: "Connect to your friend's world")
+            }
+            .buttonStyle(.gfPrimary)
+            .disabled(joinCode.count != 6)
+
+            Button {
+                showingJoinWorld = false
+            } label: {
+                Text("Cancel")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - Club picking
 
     private var clubPickSection: some View {
@@ -277,11 +363,11 @@ public struct SharedWorldView: View {
                 .font(.system(size: 16, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
 
-            if let opName = coordinator?.opponentClubName {
+            if coordinator?.opponentClubId != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "person.fill")
                         .foregroundStyle(Color(hex: "FFC857"))
-                    Text("\(room.opponentName ?? "Opponent") chose \(opName)")
+                    Text("\(room.opponentName ?? "Opponent") has picked")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

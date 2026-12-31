@@ -42,6 +42,18 @@ public struct ClubPickerView: View {
                             title: "Choose Your Club",
                             subtitle: "Pick the club you want to manage in this match.")
 
+            if let code = coordinator.room.roomCode {
+                VStack(spacing: 4) {
+                    Text("ROOM CODE")
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Color(hex: "FFC857"))
+                    Text(code)
+                        .font(.system(size: 32, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+                .padding(.vertical, 4)
+            }
+
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("YOU")
@@ -56,9 +68,15 @@ public struct ClubPickerView: View {
                     Text("OPPONENT")
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(hex: "FFC857"))
-                    Text(coordinator.opponentClubName ?? "Waiting...")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                    if coordinator.opponentClubName != nil {
+                        Text("Ready")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("Picking...")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.horizontal, 4)
