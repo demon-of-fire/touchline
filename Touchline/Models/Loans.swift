@@ -402,7 +402,7 @@ extension GameState {
         var deals = 0
         for parentIdx in clubs.indices.shuffled() where deals < 3 {
             let parent = clubs[parentIdx]
-            if parent.isUserClub && userManages { continue }
+            if isPlayerManaged(parent) && userManages { continue }
             guard parent.players.count > 23 else { continue }
             let xi = parent.startingXIAverageOverall
             guard let prospect = parent.players
@@ -411,7 +411,7 @@ extension GameState {
                 .max(by: { $0.potential < $1.potential }) else { continue }
             let hosts = clubs.indices.filter { idx in
                 let host = clubs[idx]
-                guard idx != parentIdx, !(host.isUserClub && userManages),
+                guard idx != parentIdx, !(isPlayerManaged(host) && userManages),
                       host.leagueTier.country == parent.leagueTier.country,
                       host.leagueTier.level > parent.leagueTier.level,
                       host.players.count < 25,

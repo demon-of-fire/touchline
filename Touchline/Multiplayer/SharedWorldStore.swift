@@ -37,8 +37,10 @@ public final class SharedWorldStore {
     private init() {}
 
     public func loadAll() -> [SharedWorldInfo] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: fileURL),
-              let worlds = try? JSONDecoder().decode([SharedWorldInfo].self, from: data) else {
+              let worlds = try? decoder.decode([SharedWorldInfo].self, from: data) else {
             return []
         }
         return worlds.sorted { $0.lastPlayedAt > $1.lastPlayedAt }
@@ -67,6 +69,7 @@ public final class SharedWorldStore {
         var worlds = loadAll()
         worlds.removeAll { $0.id == id }
         write(worlds)
+        SaveManager.shared.deleteSharedWorld(id: id)
     }
 
     private func write(_ worlds: [SharedWorldInfo]) {

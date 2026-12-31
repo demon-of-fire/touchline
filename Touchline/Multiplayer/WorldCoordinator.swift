@@ -1,8 +1,12 @@
 import Foundation
 import Observation
-import SwiftUI
 
+/// Runs a shared world. One player at a time holds the turn and may move the
+/// calendar; passing it sends the whole world to the other player. `turn`
+/// counts the handovers, so after a dropped connection both devices agree on
+/// which copy is newer.
 @Observable
+@MainActor
 public final class WorldCoordinator {
 
     public enum Phase {
@@ -11,24 +15,24 @@ public final class WorldCoordinator {
         case syncing
         case myTurn
         case waitingForOpponent
-        case seasonOver
     }
 
     public private(set) var phase: Phase = .lobby
     public private(set) var opponentClubId: UUID?
     public private(set) var opponentClubName: String?
-    public private(set) var currentDate: String = ""
-    public private(set) var statusMessage: String = ""
     public var errorMessage: String?
 
     public let room: RoomManager
     private let worldSync: WorldSync
-    private weak var gameState: GameState?
-    private var worldId: String = ""
-    private var listenTask: Task<Void, Never>?
-    private var myClubChosen = false
-    private var opponentClubChosen = false
-    private var iAmHost: Bool { room.role == .host }
+    @ObservationIgnored private weak var gameState: GameState?
+    private var worldId = ""
+    @ObservationIgnored private var listenTask: Task<Void, Never>?
+    private var myClubId: UUID?
+    private var playing = false
+    private var progress = ""
+
+    /// Larger worlds go through the server instead of the socket.
+    private static let socketLimit = 2 * 1024 * 1024
 
     public init(room: RoomManager, gameState: GameState) {
         self.room = room
@@ -36,292 +40,267 @@ public final class WorldCoordinator {
         self.gameState = gameState
     }
 
-    deinit {
-        listenTask?.cancel()
+    /// Both players must be connected for the world to move.
+    public var canAdvance: Bool {
+        phase == .myTurn && room.opponentName != nil
     }
+
+    public var statusMessage: String {
+        if phase == .syncing { return progress }
+        guard playing else { return "" }
+        if room.opponentName == nil { return "They need to open this world too." }
+        return phase == .waitingForOpponent ? "It is their turn." : ""
+    }
+
+    /// False once the player has backed out while something was loading.
+    private var isOpen: Bool { gameState?.worldCoordinator === self }
 
     // MARK: - Lifecycle
 
     public func start() {
+        guard listenTask == nil, let stream = room.messages else { return }
         listenTask = Task { [weak self] in
-            guard let self, let stream = self.room.messages else { return }
             for await message in stream {
-                await MainActor.run { self.handle(message) }
+                guard let self else { return }
+                await self.handle(message)
             }
         }
     }
 
-    // MARK: - Setup Actions
+    public func stop() {
+        listenTask?.cancel()
+        room.disconnect()
+    }
+
+    // MARK: - Setup
+
+    /// Host: builds a brand-new world, never the career in memory.
+    public func startNewWorld(datapack: String?) async {
+        guard phase == .lobby, let gs = gameState else { return }
+        phase = .syncing
+        progress = "Creating the world..."
+        let world = await Task.detached(priority: .userInitiated) {
+            // The pack chosen for single-player careers is put back afterwards.
+            let store = DatapackStore.shared
+            let previous = store.activeName
+            store.activeName = datapack
+            defer { store.activeName = previous }
+            return GameState.makeFreshWorld()
+        }.value
+        world.gameMode = .manageClub
+        do {
+            let id = UUID().uuidString
+            progress = "Sending the world..."
+            try await worldSync.upload(try await WorldSync.pack(world.makeSnapshot()), worldId: id)
+            guard isOpen else { return }
+            worldId = id
+            gs.openSharedWorld(id: id, world: world)
+            worldSync.sendWorldReady(worldId: id)
+            phase = .pickingClubs
+        } catch {
+            errorMessage = "Could not create the world: \(error.localizedDescription)"
+            phase = .lobby
+        }
+    }
+
+    /// Guest: fetches the world the host just made.
+    private func fetchNewWorld(id: String) async {
+        guard let gs = gameState else { return }
+        phase = .syncing
+        progress = "Downloading the world..."
+        do {
+            let world = try await worldSync.download(worldId: id)
+            guard isOpen else { return }
+            worldId = id
+            gs.openSharedWorld(id: id, world: world)
+            phase = .pickingClubs
+        } catch {
+            errorMessage = "Could not download the world: \(error.localizedDescription)"
+            phase = .lobby
+        }
+    }
 
     public func selectClub(_ clubId: UUID) {
-        guard let gs = gameState else { return }
-        gs.userClubId = clubId
-        myClubChosen = true
+        guard phase == .pickingClubs, myClubId == nil, clubId != opponentClubId else { return }
+        myClubId = clubId
+        gameState?.userClubId = clubId
         worldSync.sendClubSelected(clubId: clubId)
-        checkBothReady()
+        beginIfBothPicked()
     }
 
-    public func uploadWorld() async {
-        guard let gs = gameState else { return }
-        phase = .syncing
-        statusMessage = "Uploading save..."
-        worldId = UUID().uuidString
-        do {
-            try await worldSync.upload(gameState: gs, worldId: worldId)
-            gs.sharedWorldId = worldId
-            worldSync.sendWorldReady(worldId: worldId)
-            phase = .pickingClubs
-            statusMessage = "Pick your club."
-        } catch {
-            errorMessage = "Upload failed: \(error.localizedDescription)"
-            phase = .lobby
-        }
-    }
-
-    public func downloadWorld() async {
-        guard !worldId.isEmpty else {
-            statusMessage = "Waiting for host to upload world..."
+    private func beginIfBothPicked() {
+        guard let gs = gameState, let mine = myClubId, let theirs = opponentClubId else { return }
+        if mine == theirs {
+            // Both tapped the same club at once: the host keeps it.
+            if room.role == .host {
+                opponentClubId = nil
+            } else {
+                myClubId = nil
+                gs.userClubId = nil
+                errorMessage = "Your friend picked that club first. Choose another."
+            }
             return
         }
+        errorMessage = nil
+        gs.sharedWorldOpponentClubId = theirs
+        gs.sharedWorldTurn = 1
+        gs.sharedWorldHoldsTurn = room.role == .host
+        gs.takeOverExistingClub(clubId: mine)
+        gs.beginCareer(challenge: nil, ironman: false)
+        opponentClubName = gs.club(withId: theirs)?.name
+        enterGame(gs)
+        saveWorldInfo(gs)
+        // From here on both meet in the world's own room, which is also where
+        // a resumed game connects.
+        let id = worldId
+        Task {
+            do { try await room.connectToWorld(id: id) } catch { errorMessage = "Could not connect." }
+        }
+    }
+
+    /// Opens a world from the list. Play starts once the friend is there too.
+    public func resume(_ info: SharedWorldInfo) async {
+        guard let gs = gameState else { return }
         phase = .syncing
-        statusMessage = "Downloading save..."
+        progress = "Opening the world..."
+        worldId = info.id
         do {
-            let downloaded = try await worldSync.download(worldId: worldId)
-            await MainActor.run {
-                applyDownloadedState(downloaded)
-                gameState?.sharedWorldId = worldId
-                phase = .pickingClubs
-                statusMessage = "Pick your club."
+            let local = await Task.detached(priority: .userInitiated) {
+                try? SaveManager.shared.loadSharedWorld(id: info.id)
+            }.value
+            let world: GameState
+            if let local { world = local } else { world = try await worldSync.download(worldId: info.id) }
+            guard isOpen else { return }
+            gs.openSharedWorld(id: info.id, world: world)
+            if local == nil {
+                gs.sharedWorldTurn = 0
+                gs.sharedWorldHoldsTurn = false
+                gs.takeOverExistingClub(clubId: info.myClubId)
             }
+            myClubId = info.myClubId
+            opponentClubId = info.opponentClubId
+            opponentClubName = info.opponentClubName
+            gs.sharedWorldOpponentClubId = info.opponentClubId
+            enterGame(gs)
+            start()
         } catch {
-            errorMessage = "Download failed: \(error.localizedDescription)"
+            errorMessage = "Could not open the world: \(error.localizedDescription)"
             phase = .lobby
         }
     }
 
-    public func resumeFromSave() async {
-        guard let gs = gameState, let savedId = gs.sharedWorldId else { return }
-        worldId = savedId
-        opponentClubId = gs.sharedWorldOpponentClubId
-        if let oid = opponentClubId, let club = gs.clubs.first(where: { $0.id == oid }) {
-            opponentClubName = club.name
-        }
-        myClubChosen = true
-        opponentClubChosen = true
-        phase = .waitingForOpponent
-        statusMessage = "Waiting for opponent to join..."
+    private func enterGame(_ gs: GameState) {
+        playing = true
+        phase = gs.sharedWorldHoldsTurn ? .myTurn : .waitingForOpponent
+        gs.isMatchInProgress = false
+        gs.currentScreen = .dashboard
+        try? SaveManager.shared.autoSave(gameState: gs, urgent: true)
     }
 
-    // MARK: - Game Flow
+    // MARK: - Turns
 
-    public var canAdvance: Bool {
-        phase == .myTurn
+    /// Hands over only when the other player has a match to play first.
+    public func passTurnIfOpponentIsDue() {
+        if gameState?.sharedOpponentIsDue == true { passTurn() }
     }
 
-    /// Pass the turn after advancing the calendar. Sends a compressed
-    /// snapshot over the WebSocket so the opponent gets it instantly,
-    /// then uploads to the server in the background for persistence.
-    public func passTurn() {
-        guard let gs = gameState else { return }
-        sendSnapshot(gs)
-        phase = .waitingForOpponent
-        statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
-        backgroundUpload(gs)
-    }
-
-    /// Pass the turn after a match (played or simulated).
+    /// After the full-time report of the player's own match.
     public func finishedMatch() {
-        guard let gs = gameState else { return }
-        gs.finishMatchweekAfterUserMatch()
-        currentDate = gs.season.currentDate
-        sendSnapshot(gs)
-        phase = .waitingForOpponent
-        statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
-        backgroundUpload(gs)
+        passTurn()
     }
 
-    // MARK: - Message Handling
+    private func passTurn() {
+        guard let gs = gameState, phase == .myTurn else { return }
+        gs.sharedWorldTurn += 1
+        gs.sharedWorldHoldsTurn = false
+        phase = .waitingForOpponent
+        try? SaveManager.shared.autoSave(gameState: gs, urgent: true)
+        SharedWorldStore.shared.update(id: worldId, lastDate: gs.season.currentDate)
+        sendWorld(gs)
+    }
 
-    private func handle(_ message: MultiplayerMessage) {
+    private func sendWorld(_ gs: GameState) {
+        let snapshot = gs.makeSnapshot()
+        let id = worldId
+        let turn = snapshot.sharedWorldTurn
+        let holds = snapshot.sharedWorldHoldsTurn
+        Task {
+            do {
+                let packed = try await WorldSync.pack(snapshot)
+                if packed.count <= Self.socketLimit {
+                    room.send(.worldSnapshot(data: packed, turn: turn, senderHoldsTurn: holds))
+                    try? await worldSync.upload(packed, worldId: id)
+                } else {
+                    try await worldSync.upload(packed, worldId: id)
+                    room.send(.worldSnapshot(data: Data(), turn: turn, senderHoldsTurn: holds))
+                }
+            } catch {
+                errorMessage = "Could not send the world: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func receiveWorld(_ data: Data, turn: Int, senderHoldsTurn: Bool) async {
+        guard let gs = gameState, playing, turn > gs.sharedWorldTurn else { return }
+        do {
+            let world = data.isEmpty ? try await worldSync.download(worldId: worldId) : try await WorldSync.unpack(data)
+            guard gs.sharedWorldId == worldId else { return }
+            gs.adoptSharedWorld(world)
+            gs.sharedWorldTurn = turn
+            gs.sharedWorldHoldsTurn = !senderHoldsTurn
+            phase = senderHoldsTurn ? .waitingForOpponent : .myTurn
+            errorMessage = nil
+            try? SaveManager.shared.autoSave(gameState: gs, urgent: true)
+            SharedWorldStore.shared.update(id: worldId, lastDate: gs.season.currentDate)
+        } catch {
+            // Asks for it again: the sender sees our older turn number.
+            room.send(.worldStatus(turn: gs.sharedWorldTurn, holdsTurn: gs.sharedWorldHoldsTurn))
+        }
+    }
+
+    /// The newer copy wins. With equal copies exactly one player holds the
+    /// turn; if that ever breaks, the host takes it.
+    private func compare(turn: Int, holdsTurn: Bool) {
+        guard let gs = gameState, playing else { return }
+        if gs.sharedWorldTurn > turn {
+            sendWorld(gs)
+        } else if gs.sharedWorldTurn == turn, gs.sharedWorldHoldsTurn == holdsTurn {
+            gs.sharedWorldHoldsTurn = room.role == .host
+            phase = gs.sharedWorldHoldsTurn ? .myTurn : .waitingForOpponent
+        }
+    }
+
+    // MARK: - Messages
+
+    private func handle(_ message: MultiplayerMessage) async {
         switch message {
         case .worldReady(let id):
-            worldId = id
-            gameState?.sharedWorldId = id
-            if !iAmHost {
-                Task { await downloadWorld() }
-            }
-
+            if !playing { await fetchNewWorld(id: id) }
         case .worldClubSelected(let clubId):
+            guard !playing else { return }
             opponentClubId = clubId
-            gameState?.sharedWorldOpponentClubId = clubId
-            if let gs = gameState, let club = gs.clubs.first(where: { $0.id == clubId }) {
-                opponentClubName = club.name
-            }
-            opponentClubChosen = true
-            checkBothReady()
-
+            beginIfBothPicked()
         case .opponentJoined:
-            if myClubChosen && opponentClubChosen {
-                handleOpponentReconnected()
+            if playing, let gs = gameState {
+                room.send(.worldStatus(turn: gs.sharedWorldTurn, holdsTurn: gs.sharedWorldHoldsTurn))
             }
-
-        case .turnPassed:
-            // Unused now. Snapshots arrive via .worldSnapshot.
-            break
-
-        case .worldSnapshot(let compressed):
-            receiveSnapshot(compressed)
-
-        case .opponentLeft:
-            statusMessage = "Opponent disconnected."
-
+        case .worldStatus(let turn, let holds):
+            compare(turn: turn, holdsTurn: holds)
+        case .worldSnapshot(let data, let turn, let holds):
+            await receiveWorld(data, turn: turn, senderHoldsTurn: holds)
         default:
             break
         }
     }
 
-    // MARK: - Snapshot Sync
-
-    /// Encode and send the game state as a compressed snapshot over WebSocket.
-    private func sendSnapshot(_ gs: GameState) {
-        let snapshot = gs.makeSnapshot()
-        guard let data = try? JSONEncoder.iso8601.encode(snapshot) else { return }
-        let compressed = SaveManager.pack(data)
-        room.send(.worldSnapshot(data: compressed))
-    }
-
-    /// Receive a compressed snapshot and apply it.
-    private func receiveSnapshot(_ compressed: Data) {
-        guard let gs = gameState else { return }
-        do {
-            let unpacked = try SaveManager.unpack(compressed)
-            let downloaded = try JSONDecoder.iso8601.decode(GameState.self, from: unpacked)
-            applyDownloadedState(downloaded)
-            phase = .myTurn
-            currentDate = gs.season.currentDate
-            statusMessage = ""
-        } catch {
-            // Fallback: download from server
-            Task { await downloadFullStateFromServer() }
-        }
-    }
-
-    /// Fallback if the WebSocket snapshot failed.
-    private func downloadFullStateFromServer() async {
-        guard !worldId.isEmpty else { return }
-        do {
-            let downloaded = try await worldSync.download(worldId: worldId)
-            await MainActor.run {
-                applyDownloadedState(downloaded)
-                phase = .myTurn
-                if let gs = gameState { currentDate = gs.season.currentDate }
-                statusMessage = ""
-            }
-        } catch {
-            await MainActor.run {
-                phase = .myTurn
-                if let gs = gameState { currentDate = gs.season.currentDate }
-                statusMessage = ""
-            }
-        }
-    }
-
-    private func handleOpponentReconnected() {
-        if iAmHost {
-            guard let gs = gameState else { return }
-            sendSnapshot(gs)
-            phase = .myTurn
-            currentDate = gs.season.currentDate
-            statusMessage = ""
-            gs.currentScreen = .dashboard
-            backgroundUpload(gs)
-        } else {
-            phase = .syncing
-            statusMessage = "Syncing..."
-            // The host will send a snapshot; we wait for .worldSnapshot.
-            if let gs = gameState {
-                gs.currentScreen = .dashboard
-            }
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func checkBothReady() {
-        guard myClubChosen, opponentClubChosen else { return }
-        if iAmHost {
-            phase = .myTurn
-        } else {
-            phase = .waitingForOpponent
-            statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
-        }
-        if let gs = gameState {
-            currentDate = gs.season.currentDate
-            gs.currentScreen = .dashboard
-            saveWorldInfo(gs)
-            try? SaveManager.shared.autoSave(gameState: gs)
-        }
-    }
-
-    private func backgroundUpload(_ gs: GameState) {
-        guard !worldId.isEmpty else { return }
-        Task {
-            try? await worldSync.upload(gameState: gs, worldId: worldId)
-            await MainActor.run {
-                SharedWorldStore.shared.update(id: worldId, lastDate: gs.season.currentDate)
-                try? SaveManager.shared.autoSave(gameState: gs)
-            }
-        }
-    }
-
     private func saveWorldInfo(_ gs: GameState) {
-        guard !worldId.isEmpty,
-              let myId = gs.userClubId,
-              let opId = opponentClubId else { return }
-        let myName = gs.clubs.first(where: { $0.id == myId })?.name ?? "My Club"
-        let opName = opponentClubName ?? "Opponent"
-        let playerName = room.opponentName ?? "Friend"
-        let info = SharedWorldInfo(
+        guard let mine = myClubId, let theirs = opponentClubId else { return }
+        SharedWorldStore.shared.save(SharedWorldInfo(
             id: worldId,
-            myClubId: myId, myClubName: myName,
-            opponentClubId: opId, opponentClubName: opName,
-            opponentPlayerName: playerName,
+            myClubId: mine, myClubName: gs.club(withId: mine)?.name ?? "My Club",
+            opponentClubId: theirs, opponentClubName: opponentClubName ?? "Opponent",
+            opponentPlayerName: room.opponentName ?? "Friend",
             lastDate: gs.season.currentDate
-        )
-        SharedWorldStore.shared.save(info)
+        ))
     }
-
-    private func applyDownloadedState(_ downloaded: GameState) {
-        guard let gs = gameState else { return }
-        gs.clubs = downloaded.clubs
-        gs.leagues = downloaded.leagues
-        gs.season = downloaded.season
-        gs.freeAgents = downloaded.freeAgents
-        gs.transferHistory = downloaded.transferHistory
-        gs.pendingTransferOffers = downloaded.pendingTransferOffers
-        gs.news = downloaded.news
-        gs.europeanCompetitions = downloaded.europeanCompetitions
-        gs.europeanMatchweek = downloaded.europeanMatchweek
-        gs.nationalTeams = downloaded.nationalTeams
-        gs.internationalTournaments = downloaded.internationalTournaments
-        gs.domesticCups = downloaded.domesticCups
-        gs.rivalries = downloaded.rivalries
-        gs.europeanQualifiers = downloaded.europeanQualifiers
-    }
-}
-
-private extension JSONEncoder {
-    static let iso8601: JSONEncoder = {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }()
-}
-
-private extension JSONDecoder {
-    static let iso8601: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }()
 }

@@ -330,12 +330,10 @@ public struct DashboardView: View {
             // The calendar stops on deadline day: play it next.
             if gameState.deadlineDayDue { showingDeadline = true }
         }) {
-            CalendarAdvanceView { reachedMatch in
+            CalendarAdvanceView { _ in
                 showingCalendar = false
                 try? SaveManager.shared.autoSave(gameState: gameState)
-                if !reachedMatch, let wc = gameState.worldCoordinator {
-                    wc.passTurn()
-                }
+                gameState.worldCoordinator?.passTurnIfOpponentIsDue()
             }
         }
         .fullScreenCover(isPresented: $showingDeadline) {
@@ -463,20 +461,17 @@ public struct DashboardView: View {
             showingCalendar = true
         } else if gameState.gameMode == .manageClub {
             Task {
-                var reachedMatch = false
                 await gameState.performInBackground("Moving to the next match…") { game in
-                    reachedMatch = game.advanceToMatchOrDeadline()
+                    game.advanceToMatchOrDeadline()
                 }
                 if gameState.deadlineDayDue { showingDeadline = true }
-                if !reachedMatch, let wc = gameState.worldCoordinator {
-                    wc.passTurn()
-                }
+                gameState.worldCoordinator?.passTurnIfOpponentIsDue()
                 UIAccessibility.post(notification: .screenChanged, argument: nil)
             }
         } else {
             Task {
                 await gameState.performInBackground("Moving to the next match…") { $0.continueToMatchDay() }
-                if let wc = gameState.worldCoordinator { wc.passTurn() }
+                gameState.worldCoordinator?.passTurnIfOpponentIsDue()
                 UIAccessibility.post(notification: .screenChanged, argument: nil)
             }
         }

@@ -259,6 +259,10 @@ public final class GameState: Codable {
     public var sharedWorldId: String?
     /// The opponent's club in the shared world (persisted for resume).
     public var sharedWorldOpponentClubId: UUID?
+    /// How many times the shared world has changed hands. The higher copy is newer.
+    public var sharedWorldTurn: Int = 0
+    /// Whether this device may move the shared world forward.
+    public var sharedWorldHoldsTurn: Bool = false
 
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the
@@ -605,6 +609,10 @@ public final class GameState: Codable {
         snapshot.preferredLineup = preferredLineup
         snapshot.lastFinanceSnapshot = lastFinanceSnapshot
         snapshot.lastInternationalReport = lastInternationalReport
+        snapshot.sharedWorldId = sharedWorldId
+        snapshot.sharedWorldOpponentClubId = sharedWorldOpponentClubId
+        snapshot.sharedWorldTurn = sharedWorldTurn
+        snapshot.sharedWorldHoldsTurn = sharedWorldHoldsTurn
         return snapshot
     }
 
@@ -636,6 +644,7 @@ public final class GameState: Codable {
     /// Loads a saved career into this instance. Lands on the dashboard (or the
     /// job market for an unemployed manager) rather than mid-match.
     public func loadCareer(from loaded: GameState) {
+        closeSharedWorld()
         replaceContents(with: loaded)
         compactArchivedResults()
         repairRoleRatings()
@@ -914,6 +923,8 @@ public final class GameState: Codable {
         case advanced(String)
         /// The user's next match day has arrived.
         case matchDay
+        /// The other player of a shared world has a match to play first.
+        case opponentTurn
         /// The season is over (or there is no club to manage).
         case seasonOver
     }
@@ -935,6 +946,7 @@ public final class GameState: Codable {
         guard let userClubId = userClubId else { return .seasonOver }
         healOverdueUserFixture()
         scheduleUserEuropeanTies()
+        if sharedOpponentIsDue { return .opponentTurn }
         guard let next = season.nextFixture(forClub: userClubId) else {
             // Campaign finished for the user: run the rest of the world weekly.
             advanceWeek()
@@ -990,6 +1002,9 @@ public final class GameState: Codable {
         let dueIds = season.fixtures.compactMap { fixture -> UUID? in
             guard !fixture.isPlayed, fixture.date <= today else { return nil }
             if let excludedClubId, fixture.involves(clubId: excludedClubId) {
+                return nil
+            }
+            if let sharedOpponentId, fixture.involves(clubId: sharedOpponentId) {
                 return nil
             }
             return fixture.id
@@ -1076,6 +1091,8 @@ public final class GameState: Codable {
             try? SaveManager.shared.autoSave(gameState: self)
             return
         }
+        // The round is completed by whichever player plays last.
+        if sharedOpponentIsDue { return }
         let matchDay = season.currentDate
         advanceWeek()
         // The day ends where it was played: the rest of the round is completed,
@@ -1092,7 +1109,12 @@ public final class GameState: Codable {
     /// match day. The European competition then uses that result.
     /// Idempotent: a tie already scheduled is left alone.
     public func scheduleUserEuropeanTies() {
-        guard gameMode == .manageClub, let uid = userClubId else { return }
+        guard gameMode == .manageClub, let userClubId else { return }
+        scheduleEuropeanTies(for: userClubId)
+        if let sharedOpponentId { scheduleEuropeanTies(for: sharedOpponentId) }
+    }
+
+    private func scheduleEuropeanTies(for uid: UUID) {
         // Europe advances at the end of selected domestic weeks.
         guard isEuropeanWeek(season.currentWeek + 1), !season.isSeasonFinished else { return }
         let nextEuropeanWeek = europeanMatchweek + 1
@@ -4621,7 +4643,7 @@ public final class GameState: Codable {
         ownerManagerTransfers()
         // AI clubs look to fill vacancies or offload surplus players
         for clubIdx in 0..<clubs.count {
-            if clubs[clubIdx].isUserClub { continue }
+            if isPlayerManaged(clubs[clubIdx]) { continue }
             
             // AI dips into free agency when its squad is genuinely thin. With
             // hundreds of AI clubs, signing every week whenever a squad was
@@ -4688,7 +4710,7 @@ public final class GameState: Codable {
             let scouted = Set(eliteClubs + Array(clubs.indices.shuffled().prefix(80)))
             for idx in scouted {
                 let club = clubs[idx]
-                if club.isUserClub || club.players.count >= 28 { continue }
+                if isPlayerManaged(club) || club.players.count >= 28 { continue }
                 let starters = club.startingXIPlayers.filter { $0.primaryPosition.category == category }
                 guard let weakest = starters.min(by: { $0.overall < $1.overall }),
                       agent.overall >= weakest.overall + 2 else { continue }
@@ -4751,7 +4773,7 @@ public final class GameState: Codable {
         guard isTransferWindowOpen else { return }
         let summer = currentMonth != 1
         let userManages = gameMode == .manageClub
-        let eligible = clubs.indices.filter { !(clubs[$0].isUserClub) && clubs[$0].finances.transferBudget > 250_000 }
+        let eligible = clubs.indices.filter { !isPlayerManaged(clubs[$0]) && clubs[$0].finances.transferBudget > 250_000 }
         guard !eligible.isEmpty else { return }
         let attempts = max(1, clubs.count / (summer ? 12 : 24))
         // The biggest clubs are always on every scout's list.
@@ -4774,7 +4796,7 @@ public final class GameState: Codable {
             if buyer.reputation >= 70 { scouted += eliteClubs.shuffled().prefix(15) }
             for sellerIdx in Set(scouted) where sellerIdx != buyerIdx {
                 let seller = clubs[sellerIdx]
-                if seller.isUserClub && userManages { continue }
+                if isPlayerManaged(seller) && userManages { continue }
                 guard seller.players.count > 19 else { continue }
                 if seller.leagueTier.country != buyer.leagueTier.country && Double.random(in: 0..<1) < 0.5 { continue }
                 let sellerXI = Set(seller.tactics.startingXI)
@@ -7500,6 +7522,8 @@ public final class GameState: Codable {
         case lastInternationalReport
         case sharedWorldId
         case sharedWorldOpponentClubId
+        case sharedWorldTurn
+        case sharedWorldHoldsTurn
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -7572,6 +7596,8 @@ public final class GameState: Codable {
         try container.encodeIfPresent(lastInternationalReport, forKey: .lastInternationalReport)
         try container.encodeIfPresent(sharedWorldId, forKey: .sharedWorldId)
         try container.encodeIfPresent(sharedWorldOpponentClubId, forKey: .sharedWorldOpponentClubId)
+        try container.encode(sharedWorldTurn, forKey: .sharedWorldTurn)
+        try container.encode(sharedWorldHoldsTurn, forKey: .sharedWorldHoldsTurn)
     }
     
     public required init(from decoder: Decoder) throws {
@@ -7649,6 +7675,8 @@ public final class GameState: Codable {
         self.lastInternationalReport = try container.decodeIfPresent(InternationalReport.self, forKey: .lastInternationalReport)
         self.sharedWorldId = try container.decodeIfPresent(String.self, forKey: .sharedWorldId)
         self.sharedWorldOpponentClubId = try container.decodeIfPresent(UUID.self, forKey: .sharedWorldOpponentClubId)
+        self.sharedWorldTurn = try container.decodeIfPresent(Int.self, forKey: .sharedWorldTurn) ?? 0
+        self.sharedWorldHoldsTurn = try container.decodeIfPresent(Bool.self, forKey: .sharedWorldHoldsTurn) ?? false
         // Saves written before this flag existed: any save with a user club, or
         // a manager career (possibly between jobs), is a real career.
         // (Re-decoded into locals: reading `self` properties is not allowed until

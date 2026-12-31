@@ -111,6 +111,10 @@ struct CalendarSimView: View {
     /// when it finishes or Stop is tapped.
     private func run(_ target: GameState.SimTarget) {
         guard !running else { return }
+        if let world = gameState.worldCoordinator, !world.canAdvance {
+            status = world.statusMessage
+            return
+        }
         running = true
         status = nil
         simDate = nil
@@ -131,6 +135,7 @@ struct CalendarSimView: View {
             gameState.replaceContents(with: work)
             gameState.isSimulatingAhead = false
             try? SaveManager.shared.autoSave(gameState: gameState)
+            gameState.worldCoordinator?.passTurnIfOpponentIsDue()
             running = false
             let message: String
             switch outcome.stop {
@@ -161,7 +166,7 @@ struct CalendarSimView: View {
         var seasonsDone = 0
         var steps = 0
         while steps < 20_000 {
-            if flag.isSet { return (.stopped, played) }
+            if flag.isSet || game.sharedOpponentIsDue { return (.stopped, played) }
             // The date for the header, at most four times a second.
             let today = game.season.currentDate
             if today != lastDate, Date().timeIntervalSince(lastSent) > 0.25 {

@@ -20,11 +20,24 @@ public final class WorldSync {
 
     // MARK: - Upload / Download World
 
-    public func upload(gameState: GameState, worldId: String) async throws {
-        let snapshot = gameState.makeSnapshot()
-        let data = try encoder.encode(snapshot)
-        let compressed = SaveManager.pack(data)
+    /// `snapshot` must be a copy that nothing else changes.
+    public static func pack(_ snapshot: GameState) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return SaveManager.pack(try encoder.encode(snapshot))
+        }.value
+    }
 
+    public static func unpack(_ compressed: Data) async throws -> GameState {
+        try await Task.detached(priority: .userInitiated) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(GameState.self, from: SaveManager.unpack(compressed))
+        }.value
+    }
+
+    public func upload(_ compressed: Data, worldId: String) async throws {
         var request = URLRequest(url: ServerConfig.worldURL(id: worldId))
         request.httpMethod = "PUT"
         request.httpBody = compressed
@@ -34,7 +47,6 @@ public final class WorldSync {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw WorldSyncError.uploadFailed
         }
-        room.send(.worldSaved)
     }
 
     public func download(worldId: String) async throws -> GameState {
@@ -43,8 +55,7 @@ public final class WorldSync {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw WorldSyncError.downloadFailed
         }
-        let unpacked = try SaveManager.unpack(data)
-        return try decoder.decode(GameState.self, from: unpacked)
+        return try await Self.unpack(data)
     }
 
     // MARK: - Day Sync

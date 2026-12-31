@@ -149,11 +149,7 @@ public struct SharedWorldView: View {
                 let c = WorldCoordinator(room: r, gameState: gameState)
                 coordinator = c
                 gameState.worldCoordinator = c
-                gameState.sharedWorldId = world.id
-                gameState.sharedWorldOpponentClubId = world.opponentClubId
-                gameState.userClubId = world.myClubId
-                c.start()
-                await c.resumeFromSave()
+                await c.resume(world)
             } catch {
                 errorMessage = "Could not connect."
             }
@@ -189,7 +185,7 @@ public struct SharedWorldView: View {
                     Text(code)
                         .font(.system(size: 32, weight: .heavy, design: .rounded))
                         .monospacedDigit()
-                        .kerning(4)
+                        .speechSpellsOutCharacters()
                         .foregroundStyle(.white)
                     Text("Share this with your friend")
                         .font(.caption2)
@@ -198,14 +194,15 @@ public struct SharedWorldView: View {
                 .padding(.vertical, 4)
             }
 
-            if room.opponentName != nil {
-                Text("\(room.opponentName!) joined")
+            if let friend = room.opponentName {
+                Text("\(friend) joined")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.green)
 
                 if room.role == .host && phase == .lobby {
                     Button {
-                        Task { await coordinator?.uploadWorld() }
+                        let pack = selectedDatapack == "Default" ? nil : selectedDatapack
+                        Task { await coordinator?.startNewWorld(datapack: pack) }
                     } label: {
                         MenuRowLabel(icon: "arrow.up.circle.fill",
                                      title: "Start",
@@ -219,7 +216,7 @@ public struct SharedWorldView: View {
                 Text("Waiting for opponent to join...")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
-                Text("They open the same world on their device")
+                Text("They tap Join World and enter the code")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -278,13 +275,6 @@ public struct SharedWorldView: View {
             Button {
                 Task {
                     do {
-                        if selectedDatapack != "Default" {
-                            DatapackStore.shared.activeName = selectedDatapack
-                        } else {
-                            DatapackStore.shared.activeName = nil
-                        }
-                        let fresh = GameState.makeFreshWorld()
-                        gameState.replaceContents(with: fresh)
                         try await room.createRoom()
                         let c = WorldCoordinator(room: room, gameState: gameState)
                         coordinator = c

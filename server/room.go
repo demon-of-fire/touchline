@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"sync"
@@ -17,16 +18,16 @@ type Client struct {
 }
 
 type Room struct {
-	code      string
-	clients   [2]*Client
-	mu        sync.Mutex
-	created   time.Time
-	buffer    [][]byte
-	bufferMu  sync.Mutex
+	code    string
+	clients [2]*Client
+	mu      sync.Mutex
+	created time.Time
+	// Messages waiting for the player in each slot while they are away.
+	pending [2][][]byte
 }
 
 const (
-	maxBuffer      = 50
+	maxPending     = 20
 	roomTTL        = 30 * time.Minute
 	writeTimeout   = 30 * time.Second
 	pongTimeout    = 60 * time.Second
@@ -38,41 +39,87 @@ func newRoom(code string) *Room {
 	return &Room{
 		code:    code,
 		created: time.Now(),
-		buffer:  make([][]byte, 0, maxBuffer),
 	}
 }
 
-func (r *Room) addClient(c *Client) (int, error) {
+func (r *Room) join(c *Client) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	slot := -1
 	for i := range r.clients {
 		if r.clients[i] == nil {
-			r.clients[i] = c
-			return i, nil
+			slot = i
+			break
 		}
 	}
-	return -1, fmt.Errorf("room full")
+	if slot < 0 {
+		return fmt.Errorf("room full")
+	}
+	r.clients[slot] = c
+
+	role := "host"
+	if slot == 1 {
+		role = "guest"
+	}
+	c.queue(notice(map[string]string{"type": "hello", "name": c.name, "role": role}))
+	if other := r.clients[1-slot]; other != nil {
+		other.queue(notice(map[string]string{"type": "opponentJoined", "name": c.name}))
+		c.queue(notice(map[string]string{"type": "opponentJoined", "name": other.name}))
+	}
+	for _, msg := range r.pending[slot] {
+		c.queue(msg)
+	}
+	r.pending[slot] = nil
+	return nil
 }
 
-func (r *Room) removeClient(c *Client) {
+func (r *Room) leave(c *Client) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := range r.clients {
 		if r.clients[i] == c {
 			r.clients[i] = nil
+			if other := r.clients[1-i]; other != nil {
+				other.queue(notice(map[string]string{"type": "opponentLeft"}))
+			}
 		}
+	}
+	// Closed under the lock, so nobody can queue to it afterwards.
+	close(c.send)
+}
+
+// relay passes msg to the other player, or keeps it until they are back.
+func (r *Room) relay(from *Client, msg []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.clients {
+		if r.clients[i] != from {
+			continue
+		}
+		to := 1 - i
+		if other := r.clients[to]; other != nil {
+			other.queue(msg)
+			return
+		}
+		if len(r.pending[to]) >= maxPending {
+			r.pending[to] = r.pending[to][1:]
+		}
+		r.pending[to] = append(r.pending[to], msg)
+		return
 	}
 }
 
-func (r *Room) other(c *Client) *Client {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, cl := range r.clients {
-		if cl != nil && cl != c {
-			return cl
-		}
+// queue never blocks: a client too slow to keep up loses the message.
+func (c *Client) queue(msg []byte) {
+	select {
+	case c.send <- msg:
+	default:
 	}
-	return nil
+}
+
+func notice(fields map[string]string) []byte {
+	msg, _ := json.Marshal(fields)
+	return msg
 }
 
 func (r *Room) clientCount() int {
@@ -85,25 +132,6 @@ func (r *Room) clientCount() int {
 		}
 	}
 	return n
-}
-
-func (r *Room) pushBuffer(msg []byte) {
-	r.bufferMu.Lock()
-	defer r.bufferMu.Unlock()
-	if len(r.buffer) >= maxBuffer {
-		r.buffer = r.buffer[1:]
-	}
-	cp := make([]byte, len(msg))
-	copy(cp, msg)
-	r.buffer = append(r.buffer, cp)
-}
-
-func (r *Room) drainBuffer() [][]byte {
-	r.bufferMu.Lock()
-	defer r.bufferMu.Unlock()
-	out := make([][]byte, len(r.buffer))
-	copy(out, r.buffer)
-	return out
 }
 
 func (r *Room) expired() bool {

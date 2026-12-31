@@ -26,7 +26,7 @@ public enum MultiplayerMessage: Codable, Hashable {
     case roomFull
 
     // Club selection (1v1)
-    case clubSelected(clubId: UUID, clubName: String, clubShortName: String)
+    case clubSelected(clubId: UUID, clubName: String, clubShortName: String, clubJSON: Data)
     case ready
 
     // Match flow: host -> guest
@@ -45,7 +45,10 @@ public enum MultiplayerMessage: Codable, Hashable {
     case dayResult(dayJSON: Data)
     case turnPassed
     case worldSaved
-    case worldSnapshot(data: Data)
+    /// The whole world at `turn`. Empty data means it is on the server.
+    case worldSnapshot(data: Data, turn: Int, senderHoldsTurn: Bool)
+    /// Sent when both players are connected, to find the newer copy.
+    case worldStatus(turn: Int, holdsTurn: Bool)
 
     // Utility
     case ping
@@ -61,6 +64,7 @@ public enum MultiplayerMessage: Codable, Hashable {
         case minute, eventsJSON, snapshotJSON
         case reason, resultJSON, tacticsJSON
         case worldId, dayJSON, message
+        case clubJSON, turn, holdsTurn
     }
 
     private var typeName: String {
@@ -83,6 +87,7 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .turnPassed: return "turnPassed"
         case .worldSaved: return "worldSaved"
         case .worldSnapshot: return "worldSnapshot"
+        case .worldStatus: return "worldStatus"
         case .ping: return "ping"
         case .pong: return "pong"
         case .error: return "error"
@@ -101,9 +106,15 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .opponentLeft, .roomFull, .ready, .matchResumed,
              .turnPassed, .worldSaved, .ping, .pong:
             break
-        case .worldSnapshot(let data):
+        case .worldSnapshot(let data, let turn, let holds):
             try c.encode(data, forKey: .snapshotJSON)
-        case .clubSelected(let id, let name, let short):
+            try c.encode(turn, forKey: .turn)
+            try c.encode(holds, forKey: .holdsTurn)
+        case .worldStatus(let turn, let holds):
+            try c.encode(turn, forKey: .turn)
+            try c.encode(holds, forKey: .holdsTurn)
+        case .clubSelected(let id, let name, let short, let club):
+            try c.encode(club, forKey: .clubJSON)
             try c.encode(id, forKey: .clubId)
             try c.encode(name, forKey: .clubName)
             try c.encode(short, forKey: .clubShortName)
@@ -146,7 +157,8 @@ public enum MultiplayerMessage: Codable, Hashable {
         case "clubSelected":
             self = .clubSelected(clubId: try c.decode(UUID.self, forKey: .clubId),
                                  clubName: try c.decode(String.self, forKey: .clubName),
-                                 clubShortName: try c.decode(String.self, forKey: .clubShortName))
+                                 clubShortName: try c.decode(String.self, forKey: .clubShortName),
+                                 clubJSON: try c.decode(Data.self, forKey: .clubJSON))
         case "ready": self = .ready
         case "matchSetup":
             self = .matchSetup(homeClubId: try c.decode(UUID.self, forKey: .homeClubId),
@@ -172,7 +184,12 @@ public enum MultiplayerMessage: Codable, Hashable {
         case "turnPassed": self = .turnPassed
         case "worldSaved": self = .worldSaved
         case "worldSnapshot":
-            self = .worldSnapshot(data: try c.decode(Data.self, forKey: .snapshotJSON))
+            self = .worldSnapshot(data: try c.decode(Data.self, forKey: .snapshotJSON),
+                                  turn: try c.decode(Int.self, forKey: .turn),
+                                  senderHoldsTurn: try c.decode(Bool.self, forKey: .holdsTurn))
+        case "worldStatus":
+            self = .worldStatus(turn: try c.decode(Int.self, forKey: .turn),
+                                holdsTurn: try c.decode(Bool.self, forKey: .holdsTurn))
         case "ping": self = .ping
         case "pong": self = .pong
         case "error":

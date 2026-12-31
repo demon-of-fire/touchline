@@ -207,7 +207,7 @@ struct CalendarAdvanceView: View {
                 try? await Task.sleep(for: .milliseconds(450))
                 finish(true)
                 return
-            case .seasonOver:
+            case .seasonOver, .opponentTurn:
                 finish(false)
                 return
             }

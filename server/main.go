@@ -107,15 +107,20 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	serveClient(room, conn, name)
+}
+
+// serveClient runs one player's connection until it closes.
+func serveClient(room *Room, conn *websocket.Conn, name string) {
 	client := &Client{conn: conn, name: name, send: make(chan []byte, 64)}
-	slot, err := room.addClient(client)
-	if err != nil {
+	if err := room.join(client); err != nil {
 		conn.WriteJSON(map[string]string{"type": "roomFull"})
 		conn.Close()
 		return
 	}
+	defer room.leave(client)
 
-	// Writer goroutine: owns all writes to conn. Start before any sends.
+	// Writer goroutine: owns all writes to conn.
 	go func() {
 		ticker := time.NewTicker(pingInterval)
 		defer ticker.Stop()
@@ -139,67 +144,19 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Tell the new client their role.
-	role := "host"
-	if slot == 1 {
-		role = "guest"
-	}
-	helloMsg, _ := json.Marshal(map[string]string{"type": "hello", "name": name, "role": role})
-	client.send <- helloMsg
-
-	// If there's already an opponent, tell both sides.
-	if other := room.other(client); other != nil {
-		ojMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": name})
-		select {
-		case other.send <- ojMsg:
-		default:
-		}
-		myMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": other.name})
-		client.send <- myMsg
-	}
-
-	// Send buffered messages to reconnecting clients.
-	if slot == 1 {
-		for _, msg := range room.drainBuffer() {
-			client.send <- msg
-		}
-	}
-
-	// Reader loop: forward messages to the other client.
 	conn.SetReadLimit(maxMessageSize)
 	conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(pongTimeout))
 		return nil
 	})
-
-	defer func() {
-		room.removeClient(client)
-		close(client.send)
-		if other := room.other(client); other != nil {
-			msg, _ := json.Marshal(map[string]string{"type": "opponentLeft"})
-			select {
-			case other.send <- msg:
-			default:
-			}
-		}
-	}()
-
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
 		conn.SetReadDeadline(time.Now().Add(pongTimeout))
-
-		room.pushBuffer(msg)
-
-		if other := room.other(client); other != nil {
-			select {
-			case other.send <- msg:
-			default:
-			}
-		}
+		room.relay(client, msg)
 	}
 }
 
@@ -225,94 +182,7 @@ func handleWorldWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &Client{conn: conn, name: name, send: make(chan []byte, 64)}
-	slot, err := room.addClient(client)
-	if err != nil {
-		conn.WriteJSON(map[string]string{"type": "roomFull"})
-		conn.Close()
-		return
-	}
-
-	role := "host"
-	if slot == 1 {
-		role = "guest"
-	}
-	// Writer goroutine: owns all writes to conn. Start before any sends.
-	go func() {
-		ticker := time.NewTicker(pingInterval)
-		defer ticker.Stop()
-		defer conn.Close()
-		for {
-			select {
-			case msg, ok := <-client.send:
-				if !ok {
-					return
-				}
-				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-					return
-				}
-			case <-ticker.C:
-				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			}
-		}
-	}()
-
-	helloMsg, _ := json.Marshal(map[string]string{"type": "hello", "name": name, "role": role})
-	client.send <- helloMsg
-
-	if other := room.other(client); other != nil {
-		ojMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": name})
-		select {
-		case other.send <- ojMsg:
-		default:
-		}
-		myMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": other.name})
-		client.send <- myMsg
-	}
-
-	if slot == 1 {
-		for _, msg := range room.drainBuffer() {
-			client.send <- msg
-		}
-	}
-
-	conn.SetReadLimit(maxMessageSize)
-	conn.SetReadDeadline(time.Now().Add(pongTimeout))
-	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(pongTimeout))
-		return nil
-	})
-
-	defer func() {
-		room.removeClient(client)
-		close(client.send)
-		if other := room.other(client); other != nil {
-			msg, _ := json.Marshal(map[string]string{"type": "opponentLeft"})
-			select {
-			case other.send <- msg:
-			default:
-			}
-		}
-	}()
-
-	for {
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		conn.SetReadDeadline(time.Now().Add(pongTimeout))
-		room.pushBuffer(msg)
-		if other := room.other(client); other != nil {
-			select {
-			case other.send <- msg:
-			default:
-			}
-		}
-	}
+	serveClient(room, conn, name)
 }
 
 // PUT /worlds/:id

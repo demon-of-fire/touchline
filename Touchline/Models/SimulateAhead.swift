@@ -62,7 +62,7 @@ extension GameState {
             return "\(played.date): \(word) \(r.scoreLine) \(played.homeClubId == uid ? "v" : "at") \(opponent) (\(played.competition))"
         }
         switch advanceCalendarOneDay() {
-        case .matchDay, .advanced, .seasonOver: return nil
+        case .matchDay, .advanced, .seasonOver, .opponentTurn: return nil
         }
     }
 

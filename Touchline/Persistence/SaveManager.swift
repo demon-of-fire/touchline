@@ -129,6 +129,23 @@ public final class SaveManager {
         return try documentsDirectory().appendingPathComponent(slot.rawValue)
     }
     
+    private func sharedWorldURL(id: String) throws -> URL {
+        try documentsDirectory().appendingPathComponent("shared_world_\(id).json")
+    }
+
+    public func loadSharedWorld(id: String) throws -> GameState {
+        let data = try SaveManager.unpack(Data(contentsOf: sharedWorldURL(id: id)))
+        return try makeDecoder().decode(SaveEnvelope.self, from: data).state
+    }
+
+    public func deleteSharedWorld(id: String) {
+        writeQueue.sync {
+            guard let url = try? sharedWorldURL(id: id) else { return }
+            try? fileManager.removeItem(at: url)
+            try? fileManager.removeItem(at: metadataURL(for: url))
+        }
+    }
+
     // MARK: - Save Operations
     
     /// Persists current GameState to a designated manual or autosave slot.
@@ -165,7 +182,13 @@ public final class SaveManager {
             throw SaveManagerError.encodingFailed(error.localizedDescription)
         }
         
-        let targetUrl = try fileURL(for: slot)
+        // A shared world has its own file, so it can never replace a career.
+        let targetUrl: URL
+        if slot == .autoSave, let worldId = gameState.sharedWorldId {
+            targetUrl = try sharedWorldURL(id: worldId)
+        } else {
+            targetUrl = try fileURL(for: slot)
+        }
         let packed = SaveManager.pack(data)
         do {
             // "Until first unlock" so a background save still succeeds if the

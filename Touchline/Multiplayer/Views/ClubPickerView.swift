@@ -1,18 +1,19 @@
 import SwiftUI
 
 public struct ClubPickerView: View {
-    @Environment(GameState.self) private var gameState
     let coordinator: MatchCoordinator
+
+    @State private var allClubs: [Club] = []
 
     @State private var searchText = ""
     @State private var selectedLeague: LeagueTier?
 
     private var leagues: [LeagueTier] {
-        Array(Set(gameState.clubs.map { $0.leagueTier })).sorted()
+        Array(Set(allClubs.map { $0.leagueTier })).sorted()
     }
 
     private var filteredClubs: [Club] {
-        var clubs = gameState.clubs
+        var clubs = allClubs
         if let league = selectedLeague {
             clubs = clubs.filter { $0.leagueTier == league }
         }
@@ -28,7 +29,16 @@ public struct ClubPickerView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            clubList
+            if allClubs.isEmpty {
+                ProgressView("Loading clubs...")
+                    .tint(.white)
+                    .frame(maxHeight: .infinity)
+            } else {
+                clubList
+            }
+        }
+        .task {
+            allClubs = await Task.detached(priority: .userInitiated) { DataLoader.loadAllData().0 }.value
         }
         .stadiumBackground()
         .navigationTitle("Pick Your Club")
@@ -50,7 +60,7 @@ public struct ClubPickerView: View {
                     Text(code)
                         .font(.system(size: 32, weight: .heavy, design: .rounded))
                         .monospacedDigit()
-                        .kerning(4)
+                        .speechSpellsOutCharacters()
                         .foregroundStyle(.white)
                 }
                 .padding(.vertical, 4)
@@ -71,7 +81,7 @@ public struct ClubPickerView: View {
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(hex: "FFC857"))
                     if coordinator.opponentClubName != nil {
-                        Text("Ready")
+                        Text(coordinator.opponentReady ? "Ready" : "Has picked")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.green)
                     } else {
@@ -87,14 +97,13 @@ public struct ClubPickerView: View {
                 Button {
                     coordinator.setReady()
                 } label: {
-                    Text("Ready")
+                    Text(coordinator.iAmReady ? "You're ready" : "Ready")
                         .font(.system(size: 16, weight: .heavy, design: .rounded))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.gfPrimary)
                 .disabled(coordinator.iAmReady)
-                .accessibilityLabel(coordinator.iAmReady ? "Waiting for opponent to be ready" : "Ready to play")
             }
 
             if coordinator.iAmReady && !coordinator.opponentReady {

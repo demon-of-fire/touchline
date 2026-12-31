@@ -43,7 +43,7 @@ struct TouchlineApp: App {
     }
 
     /// Reads the autosave (or builds a new world) off the main thread.
-    nonisolated private static func loadWorld() -> GameState {
+    nonisolated static func loadWorld() -> GameState {
         if let soaked = UITestHarness.makeSoakedWorld() { return soaked }
         do {
             let savedState = try SaveManager.shared.loadAutoSave()

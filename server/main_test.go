@@ -22,6 +22,7 @@ func setupServerT(t *testing.T) *httptest.Server {
 	mux.HandleFunc("PUT /worlds/{id}", handlePutWorld)
 	mux.HandleFunc("GET /worlds/{id}", handleGetWorld)
 	mux.HandleFunc("DELETE /worlds/{id}", handleDeleteWorld)
+	mux.HandleFunc("GET /worlds/{id}/ws", handleWorldWS)
 	return httptest.NewServer(mux)
 }
 
@@ -206,5 +207,66 @@ func TestOpponentLeftNotification(t *testing.T) {
 	msg := readJSON(t, host)
 	if msg["type"] != "opponentLeft" {
 		t.Fatalf("expected opponentLeft, got %v", msg)
+	}
+}
+
+func TestReconnectGetsOnlyMissedMessages(t *testing.T) {
+	srv := setupServerT(t)
+	defer srv.Close()
+	code := createRoom(t, srv.URL)
+
+	host := connectWS(t, srv.URL, code, "Alice")
+	defer host.Close()
+	readJSON(t, host) // hello
+	guest := connectWS(t, srv.URL, code, "Bob")
+	readJSON(t, guest) // hello
+	readJSON(t, guest) // opponentJoined
+	readJSON(t, host)  // opponentJoined
+
+	guest.WriteJSON(map[string]string{"type": "ready"})
+	readJSON(t, host)
+	host.WriteJSON(map[string]string{"type": "seen"})
+	readJSON(t, guest)
+
+	guest.Close()
+	if msg := readJSON(t, host); msg["type"] != "opponentLeft" {
+		t.Fatalf("expected opponentLeft, got %v", msg)
+	}
+	host.WriteJSON(map[string]string{"type": "missed"})
+	time.Sleep(100 * time.Millisecond)
+
+	guest = connectWS(t, srv.URL, code, "Bob")
+	defer guest.Close()
+	for _, want := range []string{"hello", "opponentJoined", "missed"} {
+		if msg := readJSON(t, guest); msg["type"] != want {
+			t.Fatalf("expected %s, got %v", want, msg)
+		}
+	}
+	readJSON(t, host) // opponentJoined
+	host.WriteJSON(map[string]string{"type": "after"})
+	if msg := readJSON(t, guest); msg["type"] != "after" {
+		t.Fatalf("replayed an old message: %v", msg)
+	}
+}
+
+func TestWorldRoomConnectsBothPlayers(t *testing.T) {
+	srv := setupServerT(t)
+	defer srv.Close()
+	dial := func(name string) *websocket.Conn {
+		url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/worlds/w-1/ws?name=" + name
+		conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	a := dial("Alice")
+	defer a.Close()
+	readJSON(t, a)
+	b := dial("Bob")
+	defer b.Close()
+	readJSON(t, b)
+	if msg := readJSON(t, a); msg["type"] != "opponentJoined" || msg["name"] != "Bob" {
+		t.Fatalf("got %v", msg)
 	}
 }

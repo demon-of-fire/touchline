@@ -53,9 +53,9 @@ public struct MultiplayerMatchView: View {
                     .font(.system(size: 20, weight: .heavy, design: .rounded))
                     .foregroundStyle(Color(hex: "FFC857"))
                 VStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.white.opacity(0.2))
-                        .frame(width: 56, height: 56)
+                    if let club = coord.opponentClub {
+                        CrestView(club: club, size: 56)
+                    }
                     Text(coord.opponentClubName ?? "???")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
@@ -65,7 +65,7 @@ public struct MultiplayerMatchView: View {
             if coord.role == .host {
                 VStack(spacing: 10) {
                     Button {
-                        coord.startMatch(allClubs: gameState.clubs)
+                        coord.startMatch()
                     } label: {
                         Text("Kick Off")
                             .font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -75,7 +75,7 @@ public struct MultiplayerMatchView: View {
                     .buttonStyle(.gfPrimary)
 
                     Button {
-                        coord.simulateFullMatch(allClubs: gameState.clubs)
+                        coord.simulateFullMatch()
                     } label: {
                         Text("Simulate")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -133,8 +133,8 @@ public struct MultiplayerMatchView: View {
             Text("The match will be abandoned.")
         }
         .sheet(isPresented: $editingTactics) {
-            NavigationStack {
-                tacticsEditor(coord)
+            if let club = coord.myClub {
+                MatchTacticsSheet(coordinator: coord, club: club)
             }
         }
     }
@@ -157,7 +157,7 @@ public struct MultiplayerMatchView: View {
             }
             .frame(minWidth: 80)
             clubColumn(name: coord.opponentClubShortName ?? "???",
-                        color: "FFFFFF",
+                        color: coord.opponentClub?.primaryColor ?? "#FFFFFF",
                         isHome: coord.role != .host)
         }
         .padding(.horizontal)
@@ -293,7 +293,7 @@ public struct MultiplayerMatchView: View {
         VStack(spacing: 10) {
             if case .waitingForOpponent = coord.phase {
                 Button {
-                    coord.startMatch(allClubs: gameState.clubs)
+                    coord.startMatch()
                 } label: {
                     Text("Kick Off")
                         .font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -303,7 +303,7 @@ public struct MultiplayerMatchView: View {
                 .buttonStyle(.gfPrimary)
 
                 Button {
-                    coord.simulateFullMatch(allClubs: gameState.clubs)
+                    coord.simulateFullMatch()
                 } label: {
                     Text("Simulate")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -345,7 +345,7 @@ public struct MultiplayerMatchView: View {
 
                 if case .paused = coord.phase {
                     Button {
-                        coord.simulateFullMatch(allClubs: gameState.clubs)
+                        coord.simulateFullMatch()
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "forward.frame.fill")
@@ -429,33 +429,6 @@ public struct MultiplayerMatchView: View {
         }
     }
 
-    // MARK: - Tactics Editor (Guest sends over network)
-
-    private func tacticsEditor(_ coord: MatchCoordinator) -> some View {
-        VStack {
-            if coord.role == .guest {
-                Text("Your changes will be sent to the host and applied next minute.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding()
-            }
-            TacticsView(inMatch: true)
-                .stadiumBackground()
-                .navigationTitle("Tactics")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            if coord.role == .guest, let club = gameState.userClub {
-                                coord.submitGuestTactics(club.tactics)
-                            }
-                            editingTactics = false
-                        }
-                    }
-                }
-        }
-    }
-
     // MARK: - Helpers
 
     private func checkForGoalFlash(_ coord: MatchCoordinator, old: Int, new: Int) {
@@ -492,5 +465,42 @@ public struct MultiplayerMatchView: View {
         coordinator?.room.disconnect()
         gameState.multiplayerCoordinator = nil
         gameState.currentScreen = .mainMenu
+    }
+}
+
+/// Edits the club in this match only: the editor works on a game state of
+/// its own, never on the saved career.
+private struct MatchTacticsSheet: View {
+    let coordinator: MatchCoordinator
+    @State private var editing: GameState
+    @Environment(\.dismiss) private var dismiss
+
+    init(coordinator: MatchCoordinator, club: Club) {
+        self.coordinator = coordinator
+        _editing = State(initialValue: GameState(gameMode: .manageClub, clubs: [club], userClubId: club.id))
+    }
+
+    var body: some View {
+        NavigationStack {
+            TacticsView(inMatch: true)
+                .stadiumBackground()
+                .navigationTitle("Tactics")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            if let tactics = editing.userClub?.tactics {
+                                if coordinator.role == .host {
+                                    coordinator.applyHostTactics(tactics)
+                                } else {
+                                    coordinator.submitGuestTactics(tactics)
+                                }
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+        }
+        .environment(editing)
     }
 }

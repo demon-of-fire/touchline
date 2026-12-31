@@ -56,11 +56,17 @@ public final class MatchCoordinator {
 
     // MARK: - Club Selection
 
-    public func selectClub(_ club: Club) {
+    /// Club ids are made up on each device, so the whole club is sent.
+    public func selectClub(_ picked: Club) {
+        var club = picked
+        club.isUserClub = true
+        club.ensureTacticalIntegrity()
+        guard let data = try? encoder.encode(club) else { return }
         myClub = club
         room.send(.clubSelected(clubId: club.id,
                                 clubName: club.name,
-                                clubShortName: club.shortName))
+                                clubShortName: club.shortName,
+                                clubJSON: data))
     }
 
     public func setReady() {
@@ -71,11 +77,10 @@ public final class MatchCoordinator {
 
     // MARK: - Host Match Control
 
-    public func startMatch(allClubs: [Club]) {
+    public func startMatch() {
         guard role == .host,
               let mine = myClub,
-              let oppId = opponentClubId,
-              var away = allClubs.first(where: { $0.id == oppId }) else { return }
+              var away = opponentClub else { return }
 
         var home = mine
         let seed = UInt64.random(in: 0...UInt64.max)
@@ -108,13 +113,12 @@ public final class MatchCoordinator {
         startTicker()
     }
 
-    public func simulateFullMatch(allClubs: [Club]) {
+    public func simulateFullMatch() {
         guard role == .host else { return }
 
         if paused == nil {
             guard let mine = myClub,
-                  let oppId = opponentClubId,
-                  var away = allClubs.first(where: { $0.id == oppId }) else { return }
+                  var away = opponentClub else { return }
             var home = mine
             var cfg = MatchEngine.SimulationConfig(
                 neutralVenue: true, matchWeek: 1,
@@ -164,6 +168,7 @@ public final class MatchCoordinator {
     public func applyHostTactics(_ tactics: Tactics) {
         guard role == .host else { return }
         homeClub?.tactics = tactics
+        myClub?.tactics = tactics
     }
 
     /// Guest submits tactical changes.
@@ -171,6 +176,7 @@ public final class MatchCoordinator {
         guard role == .guest else { return }
         do {
             let data = try encoder.encode(tactics)
+            myClub?.tactics = tactics
             room.send(.tacticsUpdate(tacticsJSON: data))
         } catch {}
     }
@@ -250,8 +256,6 @@ public final class MatchCoordinator {
 
     // MARK: - Message Listener
 
-    private var opponentClubId: UUID?
-
     private func startListening() {
         listenerTask = Task { [weak self] in
             guard let self else { return }
@@ -264,8 +268,9 @@ public final class MatchCoordinator {
     @MainActor
     private func handleMessage(_ msg: MultiplayerMessage) {
         switch msg {
-        case .clubSelected(let id, let name, let short):
-            opponentClubId = id
+        case .clubSelected(_, let name, let short, let clubJSON):
+            opponentClub = try? decoder.decode(Club.self, from: clubJSON)
+            opponentClub?.isUserClub = false
             opponentClubName = name
             opponentClubShortName = short
 
@@ -329,7 +334,7 @@ public final class MatchCoordinator {
         guard iAmReady && opponentReady else { return }
         phase = .waitingForOpponent
         // Host starts the match once both are ready; actual start happens
-        // when the view calls startMatch(allClubs:).
+        // when the view calls startMatch().
     }
 
     private func currentDateString() -> String {

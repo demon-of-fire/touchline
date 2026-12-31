@@ -76,11 +76,16 @@ public final class RoomManager: @unchecked Sendable {
         state = .connecting
         connectedWorldId = id
         role = nil
+        opponentName = nil
+        receiveTask?.cancel()
+        webSocket?.cancel(with: .normalClosure, reason: nil)
         let url = ServerConfig.worldWSURL(id: id, name: playerName)
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         session = URLSession(configuration: config)
         webSocket = session!.webSocketTask(with: url)
+        // The default 1 MB limit would drop the connection on a world snapshot.
+        webSocket!.maximumMessageSize = 8 * 1024 * 1024
         webSocket!.resume()
         reconnectAttempts = 0
         state = .connected
@@ -114,6 +119,7 @@ public final class RoomManager: @unchecked Sendable {
         state = .disconnected
         opponentName = nil
         roomCode = nil
+        connectedWorldId = nil
         role = nil
         reconnectAttempts = 0
     }
@@ -126,6 +132,8 @@ public final class RoomManager: @unchecked Sendable {
         config.waitsForConnectivity = true
         session = URLSession(configuration: config)
         webSocket = session!.webSocketTask(with: url)
+        // The default 1 MB limit would drop the connection on a world snapshot.
+        webSocket!.maximumMessageSize = 8 * 1024 * 1024
         webSocket!.resume()
         reconnectAttempts = 0
         state = .connected
@@ -145,11 +153,11 @@ public final class RoomManager: @unchecked Sendable {
                     case .string(let text):
                         guard let data = text.data(using: .utf8) else { continue }
                         let msg = try JSONDecoder().decode(MultiplayerMessage.self, from: data)
-                        self.handleMessage(msg)
+                        await MainActor.run { self.handleMessage(msg) }
                         self.messageStream?.yield(msg)
                     case .data(let data):
                         let msg = try JSONDecoder().decode(MultiplayerMessage.self, from: data)
-                        self.handleMessage(msg)
+                        await MainActor.run { self.handleMessage(msg) }
                         self.messageStream?.yield(msg)
                     @unknown default:
                         break
@@ -180,6 +188,8 @@ public final class RoomManager: @unchecked Sendable {
 
     private func handleMessage(_ msg: MultiplayerMessage) {
         switch msg {
+        case .hello(_, let assigned):
+            if role == nil { role = assigned }
         case .opponentJoined(let name):
             opponentName = name
         case .opponentLeft:

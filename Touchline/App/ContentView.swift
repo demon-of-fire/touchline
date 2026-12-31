@@ -18,6 +18,12 @@ public struct ContentView: View {
 
     private var isOwner: Bool { gameState.gameMode == .createClub }
 
+    /// Changes made now would be replaced when the other player passes the turn.
+    private var isWaitingForTurn: Bool {
+        guard let world = gameState.worldCoordinator, gameState.sharedWorldId != nil else { return false }
+        return !world.canAdvance
+    }
+
     /// Home, match day, the match and full time dress for a European night
     /// when the next (or current) match is in Europe.
     private var europeanNight: EuropeanNight {
@@ -78,7 +84,11 @@ public struct ContentView: View {
             case .standings:
                 StandingsView().hubScreen("League Table")
             case .transferHub, .playerSearch:
-                if isOwner { OwnerCareerTabView() } else { TransferHubView().hubScreen("Transfers") }
+                if isWaitingForTurn {
+                    ContentUnavailableView("Not Your Turn", systemImage: "hourglass",
+                                           description: Text("You can make transfers when your friend hands the world back."))
+                        .hubScreen("Transfers")
+                } else if isOwner { OwnerCareerTabView() } else { TransferHubView().hubScreen("Transfers") }
             case .training:
                 if isOwner { OwnerCareerTabView() } else { ClubHubView(area: .training) }
             case .finances:
@@ -122,6 +132,10 @@ public struct ContentView: View {
         // on top when a button inside them changed the screen underneath, so
         // the button seemed to do nothing until the app was restarted.
         .id(String(describing: gameState.currentScreen))
+        .onChange(of: gameState.currentScreen) { _, screen in
+            guard screen == .mainMenu || screen == .multiplayer, gameState.sharedWorldId != nil else { return }
+            Task { await gameState.returnToOwnCareer() }
+        }
         // A heavy step is running on a background copy: the screen keeps
         // drawing, VoiceOver stays on this card, and taps wait.
         .disabled(gameState.workingLabel != nil)
@@ -2901,9 +2915,7 @@ public struct MatchDayView: View {
                     await gameState.performInBackground("Simulating the match…") { game in
                         game.applyTeamTalkIfNeeded()
                         if game.simulateFixture(id: id) {
-                            if game.worldCoordinator == nil {
-                                game.finishMatchweekAfterUserMatch()
-                            }
+                            game.finishMatchweekAfterUserMatch()
                             played = true
                         }
                     }
