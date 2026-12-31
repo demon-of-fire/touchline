@@ -79,6 +79,10 @@ func newUpdates(dir, zsign, publicURL string) *Updates {
 			log.Printf("updates: %v", err)
 		}
 	}
+	// Signing runs in a temporary folder, where a relative path would not work.
+	if abs, err := filepath.Abs(zsign); err == nil {
+		zsign = abs
+	}
 	return &Updates{dir: dir, zsign: zsign, publicURL: strings.TrimRight(publicURL, "/")}
 }
 

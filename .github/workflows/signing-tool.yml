@@ -34,8 +34,12 @@ jobs:
       - name: Sign with a throwaway certificate through the server
         run: |
           mkdir t && cd t
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 30 -subj "/UID=TEST123456/CN=Apple Development: Test/OU=TEST123456/O=Test/C=GB"
-          openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -out k.p12 -passout pass:ci-only
+          # An issuer and a leaf, as in a real certificate: zsign needs the chain.
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 -subj "/CN=Test Issuer/O=Test/C=GB"
+          openssl req -newkey rsa:2048 -nodes -keyout k.pem -out k.csr -subj "/UID=TEST123456/CN=Apple Development: Test/OU=TEST123456/O=Test/C=GB"
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > ext
+          openssl x509 -req -in k.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out c.pem
+          openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -certfile ca.pem -out k.p12 -passout pass:ci-only
           python3 - <<'PY'
           import plistlib, datetime, subprocess
           der = subprocess.run(["openssl","x509","-in","c.pem","-outform","DER"],capture_output=True,check=True).stdout

@@ -224,3 +224,14 @@ func TestRealZsign(t *testing.T) {
 		t.Error("signed with the wrong password")
 	}
 }
+
+func TestRelativeToolPath(t *testing.T) {
+	u, _ := updateServer(t)
+	home, _ := os.Getwd()
+	os.Chdir(filepath.Dir(u.zsign))
+	defer os.Chdir(home)
+	u.zsign = newUpdates(u.dir, "./zsign", "").zsign
+	if _, err := u.sign(context.Background(), signer{Password: "right"}, "t", defaultBundle); err != nil {
+		t.Fatal(err)
+	}
+}
