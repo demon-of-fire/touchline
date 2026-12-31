@@ -48,7 +48,9 @@ public struct ClubPickerView: View {
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(hex: "FFC857"))
                     Text(code)
-                        .font(.system(size: 32, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 32, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .kerning(4)
                         .foregroundStyle(.white)
                 }
                 .padding(.vertical, 4)

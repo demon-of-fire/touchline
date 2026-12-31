@@ -187,7 +187,9 @@ public struct SharedWorldView: View {
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(hex: "FFC857"))
                     Text(code)
-                        .font(.system(size: 32, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 32, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .kerning(4)
                         .foregroundStyle(.white)
                     Text("Share this with your friend")
                         .font(.caption2)
@@ -278,7 +280,11 @@ public struct SharedWorldView: View {
                     do {
                         if selectedDatapack != "Default" {
                             DatapackStore.shared.activeName = selectedDatapack
+                        } else {
+                            DatapackStore.shared.activeName = nil
                         }
+                        let fresh = GameState.makeFreshWorld()
+                        gameState.replaceContents(with: fresh)
                         try await room.createRoom()
                         let c = WorldCoordinator(room: room, gameState: gameState)
                         coordinator = c

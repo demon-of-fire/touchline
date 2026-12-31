@@ -16,8 +16,10 @@ public struct MultiplayerMatchView: View {
         Group {
             if let coord = coordinator {
                 switch coord.phase {
-                case .pickingClubs, .waitingForOpponent, .countdown:
+                case .pickingClubs:
                     ClubPickerView(coordinator: coord)
+                case .waitingForOpponent, .countdown:
+                    readyScreen(coord)
                 case .playing, .paused, .finished:
                     matchBody(coord)
                 }
@@ -28,6 +30,70 @@ public struct MultiplayerMatchView: View {
         }
         .navigationTitle(coordinator?.role == .host ? "Hosting" : "1v1 Match")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func readyScreen(_ coord: MatchCoordinator) -> some View {
+        VStack(spacing: 20) {
+            Spacer()
+
+            Text("Both Ready")
+                .font(.system(size: 28, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white)
+
+            HStack(spacing: 20) {
+                VStack(spacing: 4) {
+                    if let club = coord.myClub {
+                        CrestView(club: club, size: 56)
+                    }
+                    Text(coord.myClub?.name ?? "???")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                Text("vs")
+                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(hex: "FFC857"))
+                VStack(spacing: 4) {
+                    Circle()
+                        .fill(Color.white.opacity(0.2))
+                        .frame(width: 56, height: 56)
+                    Text(coord.opponentClubName ?? "???")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+
+            if coord.role == .host {
+                VStack(spacing: 10) {
+                    Button {
+                        coord.startMatch(allClubs: gameState.clubs)
+                    } label: {
+                        Text("Kick Off")
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.gfPrimary)
+
+                    Button {
+                        coord.simulateFullMatch(allClubs: gameState.clubs)
+                    } label: {
+                        Text("Simulate")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.gfOutline)
+                }
+                .padding(.horizontal, 40)
+            } else {
+                Text("Waiting for host to start...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+        .stadiumBackground()
     }
 
     @ViewBuilder
