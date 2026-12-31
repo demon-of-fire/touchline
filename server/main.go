@@ -54,6 +54,15 @@ func main() {
 		}
 	}()
 
+	// World cleanup every hour: delete saves older than 7 days.
+	go func() {
+		worlds.Cleanup()
+		for {
+			time.Sleep(1 * time.Hour)
+			worlds.Cleanup()
+		}
+	}()
+
 	// Graceful shutdown.
 	go func() {
 		sig := make(chan os.Signal, 1)

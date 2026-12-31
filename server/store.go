@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const maxWorldSize = 20 * 1024 * 1024 // 20 MB
@@ -59,4 +61,28 @@ func (s *WorldStore) Delete(id string) error {
 		return nil
 	}
 	return err
+}
+
+const worldMaxAge = 7 * 24 * time.Hour
+
+func (s *WorldStore) Cleanup() {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-worldMaxAge)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			path := filepath.Join(s.dir, e.Name())
+			os.Remove(path)
+			log.Printf("cleaned up stale world: %s (last modified %s)", e.Name(), info.ModTime().Format(time.RFC3339))
+		}
+	}
 }
