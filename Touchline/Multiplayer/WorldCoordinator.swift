@@ -21,6 +21,8 @@ public final class WorldCoordinator {
     public private(set) var opponentClubId: UUID?
     public private(set) var opponentClubName: String?
     public var errorMessage: String?
+    /// The friend's latest move in transfer talks, shown over any screen.
+    var notice: FriendNotice?
 
     public let room: RoomManager
     private let worldSync: WorldSync
@@ -30,6 +32,8 @@ public final class WorldCoordinator {
     private var myClubId: UUID?
     private var playing = false
     private var progress = ""
+    /// Worlds go out one after another, so an older copy never lands last.
+    @ObservationIgnored private var sending: Task<Void, Never>?
 
     /// Larger worlds go through the server instead of the socket.
     private static let socketLimit = 2 * 1024 * 1024
@@ -217,6 +221,8 @@ public final class WorldCoordinator {
         try? SaveManager.shared.autoSave(gameState: gs, urgent: true)
         SharedWorldStore.shared.update(id: worldId, lastDate: gs.season.currentDate)
         sendWorld(gs)
+        // Talks closed by the calendar were settled on a background copy.
+        sendAllOffers(gs)
     }
 
     private func sendWorld(_ gs: GameState) {
@@ -224,7 +230,9 @@ public final class WorldCoordinator {
         let id = worldId
         let turn = snapshot.sharedWorldTurn
         let holds = snapshot.sharedWorldHoldsTurn
-        Task {
+        let previous = sending
+        sending = Task {
+            await previous?.value
             do {
                 let packed = try await WorldSync.pack(snapshot)
                 if packed.count <= Self.socketLimit {
@@ -238,6 +246,41 @@ public final class WorldCoordinator {
                 errorMessage = "Could not send the world: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: - Transfers between the two players
+
+    /// Sends the world at once, keeping the turn: a signing has just moved a
+    /// player and money between the two clubs.
+    func shareWorld() {
+        guard let gs = gameState, phase == .myTurn else { return }
+        gs.sharedWorldTurn += 1
+        try? SaveManager.shared.autoSave(gameState: gs, urgent: true)
+        sendWorld(gs)
+    }
+
+    func sendOffer(_ offer: TransferOffer) {
+        var copy = offer
+        // What the player asks for in private stays private.
+        copy.demandedWage = nil
+        copy.baseWageDemand = nil
+        copy.askPackage = nil
+        if !copy.isLoan { copy.offeredWage = nil }
+        guard let data = try? JSONEncoder().encode(copy) else { return }
+        room.send(.transferOffer(offerJSON: data))
+    }
+
+    /// Repeats every offer after a reconnect; known ones are ignored.
+    private func sendAllOffers(_ gs: GameState) {
+        for offer in gs.pendingTransferOffers where gs.isFriendOffer(offer) { sendOffer(offer) }
+    }
+
+    private func receiveOffer(_ data: Data) {
+        guard let gs = gameState, playing, gs.sharedWorldId == worldId,
+              let offer = try? JSONDecoder().decode(TransferOffer.self, from: data),
+              let text = gs.receiveFriendOffer(offer) else { return }
+        notice = FriendNotice(offerId: offer.id, text: text)
+        try? SaveManager.shared.autoSave(gameState: gs)
     }
 
     private func receiveWorld(_ data: Data, turn: Int, senderHoldsTurn: Bool) async {
@@ -283,9 +326,12 @@ public final class WorldCoordinator {
         case .opponentJoined:
             if playing, let gs = gameState {
                 room.send(.worldStatus(turn: gs.sharedWorldTurn, holdsTurn: gs.sharedWorldHoldsTurn))
+                sendAllOffers(gs)
             }
         case .worldStatus(let turn, let holds):
             compare(turn: turn, holdsTurn: holds)
+        case .transferOffer(let data):
+            receiveOffer(data)
         case .worldSnapshot(let data, let turn, let holds):
             await receiveWorld(data, turn: turn, senderHoldsTurn: holds)
         default:

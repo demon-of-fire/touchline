@@ -34,6 +34,9 @@ func main() {
 	worlds = newWorldStore(worldsDir)
 
 	mux := http.NewServeMux()
+	updates := newUpdates(envOr("UPDATES_DIR", "./updates"), envOr("ZSIGN", "./zsign"),
+		envOr("PUBLIC_URL", "https://132-145-17-30.sslip.io"))
+	updates.routes(mux)
 	mux.HandleFunc("POST /rooms", handleCreateRoom)
 	mux.HandleFunc("GET /rooms/{code}/ws", handleWS)
 	mux.HandleFunc("PUT /worlds/{id}", handlePutWorld)
@@ -51,6 +54,7 @@ func main() {
 		for {
 			time.Sleep(60 * time.Second)
 			rooms.cleanup()
+			updates.Cleanup()
 		}
 	}()
 
@@ -78,6 +82,13 @@ func main() {
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }
 
 // POST /rooms -> {"code": "123456"}

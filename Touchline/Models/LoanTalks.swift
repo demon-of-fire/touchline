@@ -44,7 +44,7 @@ public enum LoanRole: String, CaseIterable, Identifiable, Codable {
 }
 
 /// One loan offer from the user.
-public struct LoanProposal: Equatable {
+public struct LoanProposal: Codable, Hashable {
     public var wageShare: Int
     public var fee: Int
     public var role: LoanRole
@@ -67,6 +67,8 @@ public enum LoanReply: Equatable {
     /// Their terms: wage share, loan fee, and the purchase fee if a clause is in the offer.
     case counter(wageShare: Int, fee: Int, purchaseFee: Int?, message: String)
     case refused(String)
+    /// Sent to the other player in a shared world, who answers in person.
+    case sent(String)
 }
 
 extension GameState {
@@ -108,6 +110,10 @@ extension GameState {
         let borrower = clubs[userIdx]
         let p = player.lastName
         if player.isOnLoan { return .refused("\(player.fullName) is already out on loan.") }
+        if parent.id == sharedOpponentId {
+            return requestFriendLoan(player: player, parent: parent, borrower: borrower, offer)
+        }
+        if waitsForFriendTurn { return .refused(Self.notYourTurn) }
         if let derby = rivalry(between: parent.id, and: borrower.id) {
             return .refused("\(parent.name) will not lend a player to their \(derby.name) rivals.")
         }
@@ -345,6 +351,8 @@ extension GameState {
         }
         let offer = pendingTransferOffers[oIdx]
         guard offer.isIncoming, offer.isLoan, offer.isLive else { return .refused("That request is no longer open.") }
+        if isFriendOffer(offer) { return counterFriendLoan(offerId: offerId, demand) }
+        if waitsForFriendTurn { return .refused(Self.notYourTurn) }
         guard isTransferWindowOpen else { return .refused("Loans can only be agreed while a transfer window is open.") }
         guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
               let hostIdx = clubs.firstIndex(where: { $0.id == offer.toClubId }),

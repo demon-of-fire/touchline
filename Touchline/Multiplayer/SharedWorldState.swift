@@ -45,6 +45,8 @@ extension GameState {
     func adoptSharedWorld(_ world: GameState) {
         let tactics = userClub?.tactics
         let newSeason = world.season.year != season.year
+        let knownMoves = Set(transferHistory.map(\.id))
+        let knownResults = Set(season.fixtures.filter(\.isPlayed).map(\.id))
         clubs = world.clubs
         leagues = world.leagues
         season = world.season
@@ -77,6 +79,7 @@ extension GameState {
             pendingTransferOffers = []
             clinchedHonours = []
         }
+        reportFriendNews(knownMoves: knownMoves, knownResults: knownResults)
     }
 
     /// Saves and disconnects the shared world. What is left in memory is no

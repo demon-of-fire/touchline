@@ -50,6 +50,9 @@ public enum MultiplayerMessage: Codable, Hashable {
     /// Sent when both players are connected, to find the newer copy.
     case worldStatus(turn: Int, holdsTurn: Bool)
 
+    /// One player's move in talks over a transfer between the two clubs.
+    case transferOffer(offerJSON: Data)
+
     // Utility
     case ping
     case pong
@@ -64,7 +67,7 @@ public enum MultiplayerMessage: Codable, Hashable {
         case minute, eventsJSON, snapshotJSON
         case reason, resultJSON, tacticsJSON
         case worldId, dayJSON, message
-        case clubJSON, turn, holdsTurn
+        case clubJSON, turn, holdsTurn, offerJSON
     }
 
     private var typeName: String {
@@ -88,6 +91,7 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .worldSaved: return "worldSaved"
         case .worldSnapshot: return "worldSnapshot"
         case .worldStatus: return "worldStatus"
+        case .transferOffer: return "transferOffer"
         case .ping: return "ping"
         case .pong: return "pong"
         case .error: return "error"
@@ -113,6 +117,8 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .worldStatus(let turn, let holds):
             try c.encode(turn, forKey: .turn)
             try c.encode(holds, forKey: .holdsTurn)
+        case .transferOffer(let offer):
+            try c.encode(offer, forKey: .offerJSON)
         case .clubSelected(let id, let name, let short, let club):
             try c.encode(club, forKey: .clubJSON)
             try c.encode(id, forKey: .clubId)
@@ -190,6 +196,8 @@ public enum MultiplayerMessage: Codable, Hashable {
         case "worldStatus":
             self = .worldStatus(turn: try c.decode(Int.self, forKey: .turn),
                                 holdsTurn: try c.decode(Bool.self, forKey: .holdsTurn))
+        case "transferOffer":
+            self = .transferOffer(offerJSON: try c.decode(Data.self, forKey: .offerJSON))
         case "ping": self = .ping
         case "pong": self = .pong
         case "error":

@@ -156,6 +156,18 @@ public struct ContentView: View {
                 .transition(.opacity)
             }
         }
+        // The friend's bids and answers in a shared world, on every screen.
+        .overlay(alignment: .top) { FriendNoticeBanner() }
+        // A newer build is offered on the menu or Home, never mid-match.
+        .sheet(isPresented: Binding(get: {
+            switch gameState.currentScreen {
+            case .mainMenu, .settings: return AppUpdater.shared.isPrompting
+            case .dashboard: return AppUpdater.shared.isPrompting && !gameState.isSimulatingAhead
+            default: return false
+            }
+        }, set: { if !$0 { AppUpdater.shared.later() } })) {
+            UpdateView().environment(gameState)
+        }
         // Awards nights (the Ballon d'Or in October, the Team of the Year in
         // January) take over the screen when they are held.
         // Held for the Home screen, never in the middle of a match or another screen.
@@ -323,6 +335,14 @@ public struct MainMenuView: View {
                     }
                     .buttonStyle(.gfOutline)
                     .accessibilityLabel("Multiplayer. Play 1v1 or shared world with a friend")
+                    if let update = AppUpdater.shared.available {
+                        Button { AppUpdater.shared.isPrompting = true } label: {
+                            MenuRowLabel(icon: "arrow.down.circle.fill",
+                                         title: "Update Touchline",
+                                         detail: "Version \(update.version) is ready")
+                        }
+                        .buttonStyle(.gfOutline)
+                    }
                     Button { gameState.currentScreen = .settings } label: {
                         MenuRowLabel(icon: "gearshape.fill", title: "Settings & Saves", detail: nil)
                     }
@@ -2077,6 +2097,7 @@ private struct ActiveOfferRow: View {
 
     /// What the deal stands at, in one line.
     private var summary: String {
+        if gameState.isFriendOffer(offer) { return "\(otherClubName): \(gameState.friendDealText(offer))" }
         if offer.isIncoming {
             return offer.isLoan ? "\(otherClubName) want him on loan" : "\(otherClubName) offer \(Player.formatCurrency(offer.fee))"
         }
@@ -2088,6 +2109,7 @@ private struct ActiveOfferRow: View {
     }
 
     private var waitingLine: String? {
+        if gameState.isFriendOffer(offer) { return nil }
         if offer.isThinking, let reason = offer.thinkingReason {
             return "Paused: \(reason). They come back within \(max(1, offer.weeksUntilResponse)) week\(offer.weeksUntilResponse == 1 ? "" : "s")."
         }
@@ -2121,7 +2143,9 @@ private struct ActiveOfferRow: View {
 
     @ViewBuilder
     private var buttons: some View {
-        if offer.isIncoming {
+        if gameState.isFriendOffer(offer) {
+            FriendOfferButtons(offer: offer)
+        } else if offer.isIncoming {
             Button(offer.isLoan ? "Agree Loan" : "Accept") { gameState.acceptIncomingOffer(offerId: offer.id) }
                 .buttonStyle(.borderedProminent)
             Button("Negotiate") { negotiating = true }
@@ -4278,6 +4302,7 @@ public struct SettingsView: View {
     
     public var body: some View {
         List {
+            UpdateSettingsSection()
             Section(header: Text("Preferences")) {
                 Toggle(isOn: Binding(
                     get: { gameState.soundEnabled },
@@ -4821,6 +4846,9 @@ public struct NegotiationView: View {
         return gameState.pendingTransferOffers.first { $0.playerId == id && $0.isLive && !$0.isIncoming && !$0.isLoan }
     }
 
+    /// A person runs the selling club, so the answer takes as long as they do.
+    private func isFriend(_ club: Club?) -> Bool { club != nil && club?.id == gameState.sharedOpponentId }
+
     /// Personal terms are on the table: the fee is agreed, or he is a free agent.
     private func onTerms(club: Club?) -> Bool {
         club == nil || liveOffer?.status == .personalTerms
@@ -4857,6 +4885,12 @@ public struct NegotiationView: View {
             }
         }
         .onAppear(perform: primeFields)
+        // The friend answered while this screen was open.
+        .onChange(of: liveOffer?.friendRevision) { _, _ in
+            guard let offer = liveOffer, gameState.isFriendOffer(offer), offer.status != .pending else { return }
+            reply = nil
+            primeFields()
+        }
     }
 
     @State private var negotiationPage = 0
@@ -4892,6 +4926,7 @@ public struct NegotiationView: View {
                 .gfCard(padding: 14)
                 Text(club == nil
                      ? "A free agent: agree personal terms with the player."
+                     : isFriend(club) ? "Your friend runs \(club?.name ?? "this club"). They get your bid on their phone and answer it themselves. Then you agree personal terms with the player."
                      : "Two steps: agree the fee with \(club?.name ?? "the club"), then agree personal terms with the player. Both answer straight away.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -4929,6 +4964,8 @@ public struct NegotiationView: View {
         if let reply { return reply.message }
         if let offer = liveOffer {
             switch offer.status {
+            case .pending where isFriend(club):
+                return "Your bid of \(gameState.friendDealText(offer)) is with your friend. You can wait here or carry on."
             case .counterOffer:
                 return "\(club?.name ?? "The club") would accept \(Player.formatCurrency(offer.counterFee ?? offer.askingPrice)). Your last offer was \(Player.formatCurrency(offer.fee))."
             case .personalTerms:
@@ -4945,6 +4982,7 @@ public struct NegotiationView: View {
         if club == nil {
             return "My client is a free agent. Make him a fair offer and he will listen."
         }
+        if isFriend(club) { return "What will you offer your friend for \(player.lastName)?" }
         if let club, let user = gameState.userClub, gameState.rivalry(between: club.id, and: user.id) != nil {
             return "We will never sell to you. Not at any price."
         }
@@ -4990,6 +5028,7 @@ public struct NegotiationView: View {
                 // top is off screen once you have scrolled down to offer.
                 if let reply {
                     Label(reply.message, systemImage: reply.kind == .countered ? "arrow.left.arrow.right.circle.fill"
+                          : reply.kind == .sent ? "paperplane.fill"
                           : reply.kind == .feeAgreed || reply.kind == .completed ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
@@ -4997,7 +5036,7 @@ public struct NegotiationView: View {
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(reply.kind == .feeAgreed || reply.kind == .completed ? Color.gfMint.opacity(0.35)
-                                  : reply.kind == .countered ? Color.gfNavy : Color.lossRed.opacity(0.4)))
+                                  : reply.kind == .countered || reply.kind == .sent ? Color.gfNavy : Color.lossRed.opacity(0.4)))
                         .accessibilityLabel(reply.message)
                         .accessibilityAddTraits(.isStaticText)
                         .accessibilityFocused($replyFocused)
@@ -5095,7 +5134,7 @@ public struct NegotiationView: View {
                     .background(Capsule().fill(Color.gfNavy))
             }
             .accessibilityLabel("Player in exchange: \(chosen?.fullName ?? "none")")
-            if let chosen {
+            if let chosen, !isFriend(seller) {
                 Text("\(seller.name) count him as \(Player.formatCurrency(gameState.swapWorth(of: chosen, to: seller))) of the price. Lower your fee to match.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -5175,7 +5214,7 @@ public struct NegotiationView: View {
     }
 
     private func isRivalSeller(_ club: Club?) -> Bool {
-        guard let club, let userClub = gameState.userClub else { return false }
+        guard let club, !isFriend(club), let userClub = gameState.userClub else { return false }
         return gameState.rivalry(between: club.id, and: userClub.id) != nil
     }
 

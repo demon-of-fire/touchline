@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Touchline updates</title>
+<style>
+:root { color-scheme: dark; --night:#07171a; --navy:#103036; --line:#2b5057; --text:#f3f7f7; --soft:#b3c6c8; --coral:#e4573d; --amber:#ffc857; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--night); color:var(--text); font:17px/1.5 ui-rounded, -apple-system, system-ui, sans-serif; }
+main { max-width:34rem; margin:0 auto; padding:2rem 1.25rem 4rem; }
+h1 { font-size:2.1rem; line-height:1.1; margin:0 0 .25rem; }
+h1::after { content:""; display:block; width:4rem; height:4px; margin-top:.75rem; background:var(--coral); }
+h2 { font-size:1.2rem; margin:2.25rem 0 .5rem; }
+p { margin:.5rem 0; } .soft { color:var(--soft); font-size:.95rem; }
+label { display:block; margin:1rem 0 .3rem; font-weight:600; }
+input { width:100%; padding:.8rem; font:inherit; color:var(--text); background:var(--navy); border:1px solid var(--line); border-radius:10px; }
+button, .button { display:block; width:100%; margin-top:1.25rem; padding:.95rem; font:inherit; font-weight:700; text-align:center; text-decoration:none; color:#1c0803; background:#ff8a70; border:0; border-radius:10px; }
+button:disabled { opacity:.6; }
+.plain { color:var(--text); background:none; border:1px solid var(--line); }
+a { color:var(--amber); } :focus-visible { outline:3px solid var(--amber); outline-offset:2px; }
+#status { min-height:1.5rem; margin-top:1rem; font-weight:600; } #status.bad { color:#ffab9b; }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>Touchline updates</h1>
+<p id="version" class="soft">Checking the latest version…</p>
+
+<section id="ready" hidden>
+  <h2>Install</h2>
+  <p>This phone is set up. Tap to get the latest version signed for you.</p>
+  <button id="again">Get the latest version</button>
+</section>
+
+<section id="setup">
+  <h2>Set up once</h2>
+  <p>Use the same certificate you signed Touchline with in Feather. A different one can make iOS refuse the update, and deleting the app deletes your saves.</p>
+  <form id="form">
+    <label for="p12">Certificate (.p12)</label>
+    <input id="p12" name="p12" type="file" required>
+    <label for="profile">Profile (.mobileprovision)</label>
+    <input id="profile" name="profile" type="file" required>
+    <label for="password">Certificate password</label>
+    <input id="password" name="password" type="password" autocomplete="off">
+    <button id="submit">Sign Touchline</button>
+  </form>
+  <p class="soft">Your certificate is stored encrypted, and the key to it stays in your copy of the app. The server unlocks it only while it signs an update. It is deleted after 180 days without use.</p>
+</section>
+
+<p id="status" role="status"></p>
+<a id="install" class="button" hidden>Install Touchline</a>
+<p id="after" class="soft" hidden>iOS asks you to confirm, then installs over the old version. Open Touchline again once its icon has finished loading.</p>
+<button id="forget" class="plain" hidden>Delete my certificate</button>
+
+<h2>Without a certificate here</h2>
+<p><a href="/updates/Touchline.ipa">Download the IPA</a> and sign it in Feather as before.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = "touchlineUpdateToken";
+const bundle = new URLSearchParams(location.hash.slice(1)).get("bundle") || localStorage.getItem("touchlineBundle") || "";
+if (bundle) localStorage.setItem("touchlineBundle", bundle);
+
+function say(text, bad) { $("status").textContent = text; $("status").className = bad ? "bad" : ""; }
+function showSetUp() {
+  const on = !!localStorage.getItem(store);
+  $("ready").hidden = !on; $("setup").hidden = on; $("forget").hidden = !on;
+}
+async function call(path, options) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || "The server did not answer."); e.status = res.status; throw e; }
+  return data;
+}
+const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+async function run(button, work) {
+  button.disabled = true; $("install").hidden = true; $("after").hidden = true;
+  say("Signing. This takes up to a minute.");
+  try {
+    const data = await work();
+    if (data.token) localStorage.setItem(store, data.token);
+    $("install").href = data.install; $("install").hidden = false; $("after").hidden = false;
+    const until = data.expires ? " Your certificate runs out on " + new Date(data.expires).toLocaleDateString() + "." : "";
+    say("Version " + data.version + " is ready." + until);
+  } catch (e) {
+    if (e.status === 401) localStorage.removeItem(store);
+    say(e.message, true);
+  }
+  showSetUp(); button.disabled = false;
+}
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const body = new FormData($("form")); body.set("bundle", bundle);
+  run($("submit"), async () => { const d = await call("/updates/enroll", { method: "POST", body }); $("form").reset(); return d; });
+});
+$("again").addEventListener("click", () => run($("again"), () => call("/updates/install", post({ token: localStorage.getItem(store), bundle }))));
+$("forget").addEventListener("click", async () => {
+  if (!confirm("Delete your certificate from the server? In-app updates stop until you set it up again.")) return;
+  try { await call("/updates/forget", post({ token: localStorage.getItem(store) })); localStorage.removeItem(store); $("install").hidden = true; $("after").hidden = true; say("Certificate deleted."); }
+  catch (e) { say(e.message, true); }
+  showSetUp();
+});
+call("/updates/latest").then(r => { $("version").textContent = "Latest version: " + r.version + " (build " + r.build + ")"; })
+  .catch(e => { $("version").textContent = e.message; });
+showSetUp();
+</script>
+</body>
+</html>

@@ -30,6 +30,10 @@ struct TouchlineApp: App {
         seg.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: font], for: .normal)
         seg.setTitleTextAttributes([.foregroundColor: UIColor(red: 0.027, green: 0.09, blue: 0.1, alpha: 1), .font: font], for: .selected)
         // Crash-test start states (only with a -uitest- launch argument).
+        if let friends = UITestHarness.makeFriendState() {
+            _gameState = State(initialValue: friends)
+            return
+        }
         if let harness = UITestHarness.makeState() {
             _gameState = State(initialValue: harness)
             return
@@ -88,6 +92,7 @@ struct TouchlineApp: App {
                 gameState.replaceContents(with: world, keepPreferences: false)
                 gameState.startPlayClock()
                 withAnimation(.easeOut(duration: 0.25)) { loading = false }
+                await AppUpdater.shared.check()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -95,7 +100,10 @@ struct TouchlineApp: App {
             // transient interruptions (Control Centre, notifications), and
             // encoding the whole world twice in a row there caused visible hitches.
             // The play clock runs while the app is in front.
-            if newPhase == .active, !loading { gameState.startPlayClock() }
+            if newPhase == .active, !loading {
+                gameState.startPlayClock()
+                Task { await AppUpdater.shared.check() }
+            }
             guard newPhase == .background else { return }
             gameState.stopPlayClock()
             // A freshly bootstrapped world is not a career; never let it

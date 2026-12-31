@@ -8,6 +8,7 @@
 //    -uitest-matchday   a fresh manager career, already on match day
 //    -uitest-owner      a fresh owner career, already on match day
 //    -uitest-season     a manager career with half a season simulated
+//    -uitest-friend     two sides of a shared world trade players, then a bid waits
 //    -uitest-soak       three whole seasons, checked and saved, behind the splash
 //
 

@@ -11,7 +11,7 @@
 import Foundation
 
 /// Purchase terms attached to a loan.
-public enum LoanTerms: String, CaseIterable, Identifiable {
+public enum LoanTerms: String, CaseIterable, Identifiable, Codable {
     case plain = "Loan only"
     case option = "Option to buy"
     case obligation = "Obligation to buy"
@@ -72,7 +72,7 @@ extension GameState {
               let player = clubs[userIdx].player(withId: playerId), !player.isOnLoan else { return [] }
         let home = clubs[userIdx]
         let candidates = clubs.filter { club in
-            guard !club.isUserClub,
+            guard !isPlayerManaged(club),
                   club.leagueTier.country == home.leagueTier.country,
                   club.leagueTier.level >= home.leagueTier.level,
                   club.players.count < 28,

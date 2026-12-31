@@ -93,7 +93,7 @@ extension GameState {
     /// From January a player whose deal ends in the summer may sign for next
     /// season, for no fee and without asking his club.
     public func canPreContract(_ player: Player, at club: Club?) -> Bool {
-        guard gameMode == .manageClub, let user = userClub, let club, club.id != user.id, !player.isOnLoan,
+        guard gameMode == .manageClub, let user = userClub, let club, club.id != user.id, club.id != sharedOpponentId, !player.isOnLoan,
               (player.contract?.yearsRemaining ?? 2) <= 1, (1...5).contains(currentMonth), !isEndOfSeason,
               preContract(for: player.id) == nil else { return false }
         return rivalry(between: club.id, and: user.id) == nil
@@ -112,6 +112,7 @@ extension GameState {
     }
 
     public func offerPreContract(playerId: UUID, wage: Int, years: Int) -> NegotiationReply {
+        if waitsForFriendTurn { return NegotiationReply(.rejected, Self.notYourTurn) }
         if let signingBan { return NegotiationReply(.walkedAway, signingBan) }
         guard let user = userClub, let lookup = player(withId: playerId), let club = lookup.club,
               canPreContract(lookup.player, at: club) else {

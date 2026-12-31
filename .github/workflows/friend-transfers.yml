@@ -1,0 +1,44 @@
+name: Friend Transfer Check
+
+# Runs both sides of a shared world's transfer talks in the simulator.
+on:
+  push:
+    branches: [multiplayer]
+    paths:
+      - 'Touchline/Multiplayer/**'
+      - 'Touchline/App/FriendTransferCheck.swift'
+      - 'TouchlineUITests/FriendTransferTests.swift'
+      - '.github/workflows/friend-transfers.yml'
+
+concurrency:
+  group: friend-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test in the simulator
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+          mkdir -p /tmp/touchline-shots
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          set -o pipefail
+          xcodebuild test -project Touchline.xcodeproj -scheme Touchline -destination "id=$ID" \
+            -only-testing:TouchlineUITests/FriendTransferTests CODE_SIGNING_ALLOWED=NO \
+            | grep -E "error:|warning: unre|Test Case|FRIEND|Fatal|\*\*|failed" 
+      - name: Show why the app stopped
+        if: failure()
+        run: xcrun simctl spawn booted log show --last 10m --predicate 'eventMessage CONTAINS "FRIEND"' --style compact | tail -5 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: friend-shots
+          path: /tmp/touchline-shots
+          retention-days: 7

@@ -128,11 +128,20 @@ struct LoanNegotiationView: View {
             }
             .onAppear(perform: setUp)
             .onChange(of: terms) { _, _ in
-                if let player = located?.player, let asked = gameState.askedPurchaseFee(for: player, terms: terms) {
+                if let last = friendTerms, last.terms == terms {
+                    purchaseFee = Double(last.purchaseFee)
+                } else if let player = located?.player, let asked = gameState.askedPurchaseFee(for: player, terms: terms) {
                     purchaseFee = Double(asked)
                 }
             }
         }
+    }
+
+    /// What is on the table in talks with a friend.
+    private var friendTerms: LoanProposal? {
+        gameState.pendingTransferOffers.first {
+            $0.isLive && $0.isLoan && $0.playerId == playerId && gameState.isFriendOffer($0)
+        }?.loanProposal
     }
 
     private var isWalkedAway: Bool { gameState.loanCounter(for: talksKey)?.walkedAway == true && !done }
@@ -147,6 +156,15 @@ struct LoanNegotiationView: View {
             fee = 0
             role = .regular
             recallClause = true
+        }
+        // Talks with a friend open on the terms on the table.
+        if let last = friendTerms {
+            wageShare = Double(last.wageShare)
+            fee = Double(last.fee)
+            role = last.role
+            recallClause = last.recallClause
+            terms = last.terms
+            purchaseFee = Double(last.purchaseFee)
         }
         // Talks already under way open on their last terms.
         if let last = gameState.loanCounter(for: talksKey) {
@@ -185,7 +203,7 @@ struct LoanNegotiationView: View {
         switch reply {
         case .agreed(let text): return text
         case .counter(_, _, _, let message): return message
-        case .refused(let text): return text
+        case .refused(let text), .sent(let text): return text
         }
     }
 
@@ -199,6 +217,7 @@ struct LoanNegotiationView: View {
             done = true
             try? SaveManager.shared.autoSave(gameState: gameState)
         }
+        if case .sent = answer { done = true }
         // VoiceOver reads their answer before anything else.
         replyFocused = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { replyFocused = true }

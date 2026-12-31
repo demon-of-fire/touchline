@@ -1148,6 +1148,6 @@ extension GameState {
 
     /// The owner's players with live bids on deadline day.
     public var ownerLiveIncomingBids: [TransferOffer] {
-        pendingTransferOffers.filter { $0.isIncoming && $0.isLive && !$0.isLoan }
+        pendingTransferOffers.filter { $0.isIncoming && $0.isLive && !$0.isLoan && (!isFriendOffer($0) || isMyMove($0)) }
     }
 }

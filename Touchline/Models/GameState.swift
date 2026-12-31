@@ -3540,6 +3540,8 @@ public final class GameState: Codable {
               let buyerIdx = clubs.firstIndex(where: { $0.id == userClubId }) else {
             return nil
         }
+        // A bid for the other player's man goes through the live talks.
+        if waitsForFriendTurn || userOpponentOwns(playerId) { return nil }
 
         // Resolve the target player and their current club (nil = free agent).
         var sellerIdx: Int? = nil
@@ -3836,8 +3838,11 @@ public final class GameState: Codable {
             return
         }
 
+        closeFriendTalksWithWindow()
         for idx in pendingTransferOffers.indices {
             guard pendingTransferOffers[idx].isLive else { continue }
+            // Two people settle these themselves, however long they take.
+            if isFriendOffer(pendingTransferOffers[idx]) { continue }
 
             // AI bids for the user's players wait on the user. Give them a
             // deadline so an ignored bid does not stay actionable forever.
@@ -3924,7 +3929,7 @@ public final class GameState: Codable {
         guard let uid = userClubId else { return }
         for idx in pendingTransferOffers.indices
             where pendingTransferOffers[idx].isLive && !pendingTransferOffers[idx].isIncoming
-                && pendingTransferOffers[idx].status == .pending {
+                && pendingTransferOffers[idx].status == .pending && !isFriendOffer(pendingTransferOffers[idx]) {
             pendingTransferOffers[idx].weeksUntilResponse = 0
             resolveOffer(at: idx, userClubId: uid, allowThinking: false)
         }
@@ -4175,6 +4180,8 @@ public final class GameState: Codable {
     public func acceptCounter(offerId: UUID) -> Bool {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return false }
         var offer = pendingTransferOffers[idx]
+        if isFriendOffer(offer) { return acceptFriendCounter(offerId: offerId) }
+        if waitsForFriendTurn { return false }
         guard offer.isLive, !offer.isIncoming, let counter = offer.counterFee,
               let player = player(withId: offer.playerId)?.player,
               let buyerIdx = clubs.firstIndex(where: { $0.id == userClubId }) else { return false }
@@ -4205,6 +4212,7 @@ public final class GameState: Codable {
     public func withdrawOffer(offerId: UUID) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }),
               pendingTransferOffers[idx].isLive else { return }
+        if isFriendOffer(pendingTransferOffers[idx]) { return endFriendTalks(offerId: offerId) }
         pendingTransferOffers[idx].status = .withdrawn
         pendingTransferOffers[idx].weeksUntilResponse = 0
         markOfferMailRead(offerId: offerId)
@@ -4219,7 +4227,8 @@ public final class GameState: Codable {
     /// The user raises their bid on an outgoing offer (renegotiation from the inbox).
     public func bumpOffer(offerId: UUID, newFee: Int, newWage: Int? = nil) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }),
-              pendingTransferOffers[idx].isLive, !pendingTransferOffers[idx].isIncoming else { return }
+              pendingTransferOffers[idx].isLive, !pendingTransferOffers[idx].isIncoming,
+              !isFriendOffer(pendingTransferOffers[idx]), !waitsForFriendTurn else { return }
         var offer = pendingTransferOffers[idx]
         // Meeting a player's stated wage demand settles personal terms on the
         // spot (it used to wait a week and could still fall through).
@@ -4257,6 +4266,8 @@ public final class GameState: Codable {
     public func acceptIncomingOffer(offerId: UUID) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return }
         var offer = pendingTransferOffers[idx]
+        if isFriendOffer(offer) { return acceptFriendBid(offerId: offerId) }
+        if waitsForFriendTurn { return }
         guard offer.isIncoming, offer.isLive,
               let (player, _) = player(withId: offer.playerId),
               let sellerIdx = clubs.firstIndex(where: { $0.id == userClubId }),
@@ -4331,6 +4342,7 @@ public final class GameState: Codable {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return }
         var offer = pendingTransferOffers[idx]
         guard offer.isIncoming, offer.isLive else { return }
+        if isFriendOffer(offer) { return endFriendTalks(offerId: offerId) }
         offer.status = .rejected
         offer.weeksUntilResponse = 0
         pendingTransferOffers[idx] = offer
