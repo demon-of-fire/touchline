@@ -115,17 +115,47 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Writer goroutine: owns all writes to conn. Start before any sends.
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		defer conn.Close()
+		for {
+			select {
+			case msg, ok := <-client.send:
+				if !ok {
+					return
+				}
+				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
+			case <-ticker.C:
+				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	// Tell the new client their role.
 	role := "host"
 	if slot == 1 {
 		role = "guest"
 	}
-	conn.WriteJSON(map[string]string{"type": "hello", "name": name, "role": role})
+	helloMsg, _ := json.Marshal(map[string]string{"type": "hello", "name": name, "role": role})
+	client.send <- helloMsg
 
 	// If there's already an opponent, tell both sides.
 	if other := room.other(client); other != nil {
-		other.conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": name})
-		conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": other.name})
+		ojMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": name})
+		select {
+		case other.send <- ojMsg:
+		default:
+		}
+		myMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": other.name})
+		client.send <- myMsg
 	}
 
 	// Send buffered messages to reconnecting clients.
@@ -135,17 +165,6 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Writer goroutine.
-	go func() {
-		defer conn.Close()
-		for msg := range client.send {
-			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-				return
-			}
-		}
-	}()
-
 	// Reader loop: forward messages to the other client.
 	conn.SetReadLimit(maxMessageSize)
 	conn.SetReadDeadline(time.Now().Add(pongTimeout))
@@ -154,23 +173,15 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
-	// Ping ticker.
-	go func() {
-		ticker := time.NewTicker(pingInterval)
-		defer ticker.Stop()
-		for range ticker.C {
-			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-				return
-			}
-		}
-	}()
-
 	defer func() {
 		room.removeClient(client)
 		close(client.send)
 		if other := room.other(client); other != nil {
-			other.conn.WriteJSON(map[string]string{"type": "opponentLeft"})
+			msg, _ := json.Marshal(map[string]string{"type": "opponentLeft"})
+			select {
+			case other.send <- msg:
+			default:
+			}
 		}
 	}()
 
@@ -187,7 +198,6 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			select {
 			case other.send <- msg:
 			default:
-				// Drop if channel is full (back-pressure).
 			}
 		}
 	}
@@ -227,11 +237,41 @@ func handleWorldWS(w http.ResponseWriter, r *http.Request) {
 	if slot == 1 {
 		role = "guest"
 	}
-	conn.WriteJSON(map[string]string{"type": "hello", "name": name, "role": role})
+	// Writer goroutine: owns all writes to conn. Start before any sends.
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		defer conn.Close()
+		for {
+			select {
+			case msg, ok := <-client.send:
+				if !ok {
+					return
+				}
+				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
+			case <-ticker.C:
+				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	helloMsg, _ := json.Marshal(map[string]string{"type": "hello", "name": name, "role": role})
+	client.send <- helloMsg
 
 	if other := room.other(client); other != nil {
-		other.conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": name})
-		conn.WriteJSON(map[string]string{"type": "opponentJoined", "name": other.name})
+		ojMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": name})
+		select {
+		case other.send <- ojMsg:
+		default:
+		}
+		myMsg, _ := json.Marshal(map[string]string{"type": "opponentJoined", "name": other.name})
+		client.send <- myMsg
 	}
 
 	if slot == 1 {
@@ -240,16 +280,6 @@ func handleWorldWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	go func() {
-		defer conn.Close()
-		for msg := range client.send {
-			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-				return
-			}
-		}
-	}()
-
 	conn.SetReadLimit(maxMessageSize)
 	conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
@@ -257,22 +287,15 @@ func handleWorldWS(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
-	go func() {
-		ticker := time.NewTicker(pingInterval)
-		defer ticker.Stop()
-		for range ticker.C {
-			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-				return
-			}
-		}
-	}()
-
 	defer func() {
 		room.removeClient(client)
 		close(client.send)
 		if other := room.other(client); other != nil {
-			other.conn.WriteJSON(map[string]string{"type": "opponentLeft"})
+			msg, _ := json.Marshal(map[string]string{"type": "opponentLeft"})
+			select {
+			case other.send <- msg:
+			default:
+			}
 		}
 	}()
 
