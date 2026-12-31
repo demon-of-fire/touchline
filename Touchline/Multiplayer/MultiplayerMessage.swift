@@ -45,6 +45,7 @@ public enum MultiplayerMessage: Codable, Hashable {
     case dayResult(dayJSON: Data)
     case turnPassed
     case worldSaved
+    case worldSnapshot(data: Data)
 
     // Utility
     case ping
@@ -81,6 +82,7 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .dayResult: return "dayResult"
         case .turnPassed: return "turnPassed"
         case .worldSaved: return "worldSaved"
+        case .worldSnapshot: return "worldSnapshot"
         case .ping: return "ping"
         case .pong: return "pong"
         case .error: return "error"
@@ -99,6 +101,8 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .opponentLeft, .roomFull, .ready, .matchResumed,
              .turnPassed, .worldSaved, .ping, .pong:
             break
+        case .worldSnapshot(let data):
+            try c.encode(data, forKey: .snapshotJSON)
         case .clubSelected(let id, let name, let short):
             try c.encode(id, forKey: .clubId)
             try c.encode(name, forKey: .clubName)
@@ -167,6 +171,8 @@ public enum MultiplayerMessage: Codable, Hashable {
             self = .dayResult(dayJSON: try c.decode(Data.self, forKey: .dayJSON))
         case "turnPassed": self = .turnPassed
         case "worldSaved": self = .worldSaved
+        case "worldSnapshot":
+            self = .worldSnapshot(data: try c.decode(Data.self, forKey: .snapshotJSON))
         case "ping": self = .ping
         case "pong": self = .pong
         case "error":

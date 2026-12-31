@@ -138,6 +138,7 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Reader loop: forward messages to the other client.
+	conn.SetReadLimit(maxMessageSize)
 	conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(pongTimeout))
@@ -240,6 +241,7 @@ func handleWorldWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	conn.SetReadLimit(maxMessageSize)
 	conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(pongTimeout))

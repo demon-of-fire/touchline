@@ -99,8 +99,6 @@ public final class WorldCoordinator {
         }
     }
 
-    /// Resume from a previously saved shared world. Connect via world ID,
-    /// wait for opponent to also connect.
     public func resumeFromSave() async {
         guard let gs = gameState, let savedId = gs.sharedWorldId else { return }
         worldId = savedId
@@ -120,22 +118,26 @@ public final class WorldCoordinator {
         phase == .myTurn
     }
 
+    /// Pass the turn after advancing the calendar. Sends a compressed
+    /// snapshot over the WebSocket so the opponent gets it instantly,
+    /// then uploads to the server in the background for persistence.
     public func passTurn() {
         guard let gs = gameState else { return }
-        worldSync.sendTurnPassed()
+        sendSnapshot(gs)
         phase = .waitingForOpponent
         statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
-        uploadAndSave(gs)
+        backgroundUpload(gs)
     }
 
+    /// Pass the turn after a match (played or simulated).
     public func finishedMatch() {
         guard let gs = gameState else { return }
         gs.finishMatchweekAfterUserMatch()
-        worldSync.sendTurnPassed()
-        phase = .waitingForOpponent
         currentDate = gs.season.currentDate
+        sendSnapshot(gs)
+        phase = .waitingForOpponent
         statusMessage = "Waiting for \(opponentClubName ?? "opponent")..."
-        uploadAndSave(gs)
+        backgroundUpload(gs)
     }
 
     // MARK: - Message Handling
@@ -164,7 +166,11 @@ public final class WorldCoordinator {
             }
 
         case .turnPassed:
-            Task { await downloadFullState() }
+            // Unused now. Snapshots arrive via .worldSnapshot.
+            break
+
+        case .worldSnapshot(let compressed):
+            receiveSnapshot(compressed)
 
         case .opponentLeft:
             statusMessage = "Opponent disconnected."
@@ -174,19 +180,41 @@ public final class WorldCoordinator {
         }
     }
 
-    // MARK: - Full State Sync
+    // MARK: - Snapshot Sync
 
-    /// After opponent passes their turn, download the full save from server.
-    private func downloadFullState() async {
+    /// Encode and send the game state as a compressed snapshot over WebSocket.
+    private func sendSnapshot(_ gs: GameState) {
+        let snapshot = gs.makeSnapshot()
+        guard let data = try? JSONEncoder.iso8601.encode(snapshot) else { return }
+        let compressed = SaveManager.pack(data)
+        room.send(.worldSnapshot(data: compressed))
+    }
+
+    /// Receive a compressed snapshot and apply it.
+    private func receiveSnapshot(_ compressed: Data) {
+        guard let gs = gameState else { return }
+        do {
+            let unpacked = try SaveManager.unpack(compressed)
+            let downloaded = try JSONDecoder.iso8601.decode(GameState.self, from: unpacked)
+            applyDownloadedState(downloaded)
+            phase = .myTurn
+            currentDate = gs.season.currentDate
+            statusMessage = ""
+        } catch {
+            // Fallback: download from server
+            Task { await downloadFullStateFromServer() }
+        }
+    }
+
+    /// Fallback if the WebSocket snapshot failed.
+    private func downloadFullStateFromServer() async {
         guard !worldId.isEmpty else { return }
         do {
             let downloaded = try await worldSync.download(worldId: worldId)
             await MainActor.run {
                 applyDownloadedState(downloaded)
                 phase = .myTurn
-                if let gs = gameState {
-                    currentDate = gs.season.currentDate
-                }
+                if let gs = gameState { currentDate = gs.season.currentDate }
                 statusMessage = ""
             }
         } catch {
@@ -198,21 +226,19 @@ public final class WorldCoordinator {
         }
     }
 
-    /// When opponent reconnects to a resumed world, both sides are ready.
     private func handleOpponentReconnected() {
         if iAmHost {
-            Task {
-                guard let gs = gameState else { return }
-                try? await worldSync.upload(gameState: gs, worldId: worldId)
-                await MainActor.run {
-                    phase = .myTurn
-                    currentDate = gs.season.currentDate
-                    statusMessage = ""
-                    gs.currentScreen = .dashboard
-                }
-            }
+            guard let gs = gameState else { return }
+            sendSnapshot(gs)
+            phase = .myTurn
+            currentDate = gs.season.currentDate
+            statusMessage = ""
+            gs.currentScreen = .dashboard
+            backgroundUpload(gs)
         } else {
-            Task { await downloadFullState() }
+            phase = .syncing
+            statusMessage = "Syncing..."
+            // The host will send a snapshot; we wait for .worldSnapshot.
             if let gs = gameState {
                 gs.currentScreen = .dashboard
             }
@@ -237,7 +263,7 @@ public final class WorldCoordinator {
         }
     }
 
-    private func uploadAndSave(_ gs: GameState) {
+    private func backgroundUpload(_ gs: GameState) {
         guard !worldId.isEmpty else { return }
         Task {
             try? await worldSync.upload(gameState: gs, worldId: worldId)
@@ -282,4 +308,20 @@ public final class WorldCoordinator {
         gs.rivalries = downloaded.rivalries
         gs.europeanQualifiers = downloaded.europeanQualifiers
     }
+}
+
+private extension JSONEncoder {
+    static let iso8601: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+}
+
+private extension JSONDecoder {
+    static let iso8601: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
 }

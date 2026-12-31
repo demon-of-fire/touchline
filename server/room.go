@@ -26,11 +26,12 @@ type Room struct {
 }
 
 const (
-	maxBuffer    = 50
-	roomTTL      = 30 * time.Minute
-	writeTimeout = 10 * time.Second
-	pongTimeout  = 60 * time.Second
-	pingInterval = 30 * time.Second
+	maxBuffer      = 50
+	roomTTL        = 30 * time.Minute
+	writeTimeout   = 30 * time.Second
+	pongTimeout    = 60 * time.Second
+	pingInterval   = 30 * time.Second
+	maxMessageSize = 4 * 1024 * 1024
 )
 
 func newRoom(code string) *Room {
