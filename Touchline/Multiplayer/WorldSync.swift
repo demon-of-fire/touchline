@@ -3,19 +3,18 @@ import Foundation
 public final class WorldSync {
 
     private let room: RoomManager
-    private let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }()
-    private let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }()
-
     public init(room: RoomManager) {
         self.room = room
+    }
+
+    // MARK: - Small messages
+
+    static func encode<T: Encodable>(_ value: T) -> Data? {
+        (try? JSONEncoder().encode(value)).map(SaveManager.pack)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
+        (try? SaveManager.unpack(data)).flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
 
     // MARK: - Upload / Download World
@@ -58,23 +57,6 @@ public final class WorldSync {
         return try await Self.unpack(data)
     }
 
-    // MARK: - Day Sync
-
-    /// The advancing player sends the day's match results after simulating.
-    public func sendDayResult(_ results: DayResults) {
-        guard let data = try? encoder.encode(results) else { return }
-        room.send(.dayResult(dayJSON: data))
-    }
-
-    /// Parse a received day result.
-    public func decodeDayResult(from data: Data) -> DayResults? {
-        try? decoder.decode(DayResults.self, from: data)
-    }
-
-    public func sendTurnPassed() {
-        room.send(.turnPassed)
-    }
-
     public func sendWorldReady(worldId: String) {
         room.send(.worldReady(worldId: worldId))
     }
@@ -86,37 +68,5 @@ public final class WorldSync {
     public enum WorldSyncError: Error {
         case uploadFailed
         case downloadFailed
-    }
-}
-
-/// A day's worth of simulation results, sent from the advancing player
-/// to the other so they can apply it locally.
-public struct DayResults: Codable {
-    public var date: String
-    public var matchResults: [MatchResult]
-    public var transfers: [TransferRecord]
-    public var injuries: [PlayerInjuryUpdate]
-    public var news: [NewsItem]
-
-    public init(date: String, matchResults: [MatchResult] = [],
-                transfers: [TransferRecord] = [], injuries: [PlayerInjuryUpdate] = [],
-                news: [NewsItem] = []) {
-        self.date = date
-        self.matchResults = matchResults
-        self.transfers = transfers
-        self.injuries = injuries
-        self.news = news
-    }
-}
-
-public struct PlayerInjuryUpdate: Codable {
-    public var playerId: UUID
-    public var clubId: UUID
-    public var weeksOut: Int
-
-    public init(playerId: UUID, clubId: UUID, weeksOut: Int) {
-        self.playerId = playerId
-        self.clubId = clubId
-        self.weeksOut = weeksOut
     }
 }

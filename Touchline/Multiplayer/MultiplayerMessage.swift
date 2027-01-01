@@ -29,22 +29,18 @@ public enum MultiplayerMessage: Codable, Hashable {
     case clubSelected(clubId: UUID, clubName: String, clubShortName: String, clubJSON: Data)
     case ready
 
-    // Match flow: host -> guest
-    case matchSetup(homeClubId: UUID, awayClubId: UUID, seed: UInt64)
-    case matchMinute(minute: Int, eventsJSON: Data, snapshotJSON: Data)
-    case matchPaused(reason: String)
-    case matchResumed
-    case matchFinished(resultJSON: Data)
-
-    // Match flow: guest -> host
-    case tacticsUpdate(tacticsJSON: Data)
+    /// Host: both clubs are ready, so this match starts.
+    case duelReady(fixtureId: UUID)
+    /// A `MatchMessage` of a match between the two players, packed.
+    case match(data: Data)
 
     // Shared world
     case worldReady(worldId: String)
     case worldClubSelected(clubId: UUID)
-    case dayResult(dayJSON: Data)
-    case turnPassed
-    case worldSaved
+    /// A `WorldPatch`: what one player has just changed, packed.
+    case worldPatch(data: Data)
+    /// Ready to move the calendar on from `turn` (or not any more).
+    case dayReady(turn: Int, ready: Bool)
     /// The whole world at `turn`. Empty data means it is on the server.
     case worldSnapshot(data: Data, turn: Int, senderHoldsTurn: Bool)
     /// Sent when both players are connected, to find the newer copy.
@@ -63,11 +59,9 @@ public enum MultiplayerMessage: Codable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case type
         case name, role, clubId, clubName, clubShortName
-        case homeClubId, awayClubId, seed
-        case minute, eventsJSON, snapshotJSON
-        case reason, resultJSON, tacticsJSON
-        case worldId, dayJSON, message
-        case clubJSON, turn, holdsTurn, offerJSON
+        case fixtureId, data, ready
+        case worldId, message
+        case clubJSON, snapshotJSON, turn, holdsTurn, offerJSON
     }
 
     private var typeName: String {
@@ -78,17 +72,12 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .roomFull: return "roomFull"
         case .clubSelected: return "clubSelected"
         case .ready: return "ready"
-        case .matchSetup: return "matchSetup"
-        case .matchMinute: return "matchMinute"
-        case .matchPaused: return "matchPaused"
-        case .matchResumed: return "matchResumed"
-        case .matchFinished: return "matchFinished"
-        case .tacticsUpdate: return "tacticsUpdate"
+        case .duelReady: return "duelReady"
+        case .match: return "match"
+        case .worldPatch: return "worldPatch"
+        case .dayReady: return "dayReady"
         case .worldReady: return "worldReady"
         case .worldClubSelected: return "worldClubSelected"
-        case .dayResult: return "dayResult"
-        case .turnPassed: return "turnPassed"
-        case .worldSaved: return "worldSaved"
         case .worldSnapshot: return "worldSnapshot"
         case .worldStatus: return "worldStatus"
         case .transferOffer: return "transferOffer"
@@ -107,8 +96,7 @@ public enum MultiplayerMessage: Codable, Hashable {
             try c.encode(role, forKey: .role)
         case .opponentJoined(let name):
             try c.encode(name, forKey: .name)
-        case .opponentLeft, .roomFull, .ready, .matchResumed,
-             .turnPassed, .worldSaved, .ping, .pong:
+        case .opponentLeft, .roomFull, .ready, .ping, .pong:
             break
         case .worldSnapshot(let data, let turn, let holds):
             try c.encode(data, forKey: .snapshotJSON)
@@ -124,26 +112,17 @@ public enum MultiplayerMessage: Codable, Hashable {
             try c.encode(id, forKey: .clubId)
             try c.encode(name, forKey: .clubName)
             try c.encode(short, forKey: .clubShortName)
-        case .matchSetup(let home, let away, let seed):
-            try c.encode(home, forKey: .homeClubId)
-            try c.encode(away, forKey: .awayClubId)
-            try c.encode(seed, forKey: .seed)
-        case .matchMinute(let min, let events, let snap):
-            try c.encode(min, forKey: .minute)
-            try c.encode(events, forKey: .eventsJSON)
-            try c.encode(snap, forKey: .snapshotJSON)
-        case .matchPaused(let reason):
-            try c.encode(reason, forKey: .reason)
-        case .matchFinished(let result):
-            try c.encode(result, forKey: .resultJSON)
-        case .tacticsUpdate(let tactics):
-            try c.encode(tactics, forKey: .tacticsJSON)
+        case .duelReady(let id):
+            try c.encode(id, forKey: .fixtureId)
+        case .match(let data), .worldPatch(let data):
+            try c.encode(data, forKey: .data)
+        case .dayReady(let turn, let ready):
+            try c.encode(turn, forKey: .turn)
+            try c.encode(ready, forKey: .ready)
         case .worldReady(let id):
             try c.encode(id, forKey: .worldId)
         case .worldClubSelected(let id):
             try c.encode(id, forKey: .clubId)
-        case .dayResult(let data):
-            try c.encode(data, forKey: .dayJSON)
         case .error(let msg):
             try c.encode(msg, forKey: .message)
         }
@@ -166,29 +145,15 @@ public enum MultiplayerMessage: Codable, Hashable {
                                  clubShortName: try c.decode(String.self, forKey: .clubShortName),
                                  clubJSON: try c.decode(Data.self, forKey: .clubJSON))
         case "ready": self = .ready
-        case "matchSetup":
-            self = .matchSetup(homeClubId: try c.decode(UUID.self, forKey: .homeClubId),
-                               awayClubId: try c.decode(UUID.self, forKey: .awayClubId),
-                               seed: try c.decode(UInt64.self, forKey: .seed))
-        case "matchMinute":
-            self = .matchMinute(minute: try c.decode(Int.self, forKey: .minute),
-                                eventsJSON: try c.decode(Data.self, forKey: .eventsJSON),
-                                snapshotJSON: try c.decode(Data.self, forKey: .snapshotJSON))
-        case "matchPaused":
-            self = .matchPaused(reason: try c.decode(String.self, forKey: .reason))
-        case "matchResumed": self = .matchResumed
-        case "matchFinished":
-            self = .matchFinished(resultJSON: try c.decode(Data.self, forKey: .resultJSON))
-        case "tacticsUpdate":
-            self = .tacticsUpdate(tacticsJSON: try c.decode(Data.self, forKey: .tacticsJSON))
+        case "duelReady": self = .duelReady(fixtureId: try c.decode(UUID.self, forKey: .fixtureId))
+        case "match": self = .match(data: try c.decode(Data.self, forKey: .data))
+        case "worldPatch": self = .worldPatch(data: try c.decode(Data.self, forKey: .data))
+        case "dayReady":
+            self = .dayReady(turn: try c.decode(Int.self, forKey: .turn), ready: try c.decode(Bool.self, forKey: .ready))
         case "worldReady":
             self = .worldReady(worldId: try c.decode(String.self, forKey: .worldId))
         case "worldClubSelected":
             self = .worldClubSelected(clubId: try c.decode(UUID.self, forKey: .clubId))
-        case "dayResult":
-            self = .dayResult(dayJSON: try c.decode(Data.self, forKey: .dayJSON))
-        case "turnPassed": self = .turnPassed
-        case "worldSaved": self = .worldSaved
         case "worldSnapshot":
             self = .worldSnapshot(data: try c.decode(Data.self, forKey: .snapshotJSON),
                                   turn: try c.decode(Int.self, forKey: .turn),

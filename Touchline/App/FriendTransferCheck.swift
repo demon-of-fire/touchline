@@ -22,8 +22,8 @@ extension UITestHarness {
         // Clubs of the same standing, so no player refuses the move.
         let mine = sides[0].id, theirs = sides[1].id
         let seller = clone(buyer)
-        enter(buyer, club: mine, friend: theirs, turn: true)
-        enter(seller, club: theirs, friend: mine, turn: false)
+        enter(buyer, club: mine, friend: theirs)
+        enter(seller, club: theirs, friend: mine)
         guard buyer.isTransferWindowOpen else { fail("window closed on \(buyer.season.currentDate)") }
         if let i = buyer.clubs.firstIndex(where: { $0.id == mine }) {
             buyer.clubs[i].finances.transferBudget = 900_000_000
@@ -31,6 +31,7 @@ extension UITestHarness {
             buyer.clubs[i].finances.wageBudget = 50_000_000
         }
         seller.adoptSharedWorld(clone(buyer))
+        var agreed = buyer.makeSnapshot()
 
         guard let squad = seller.userClub?.players.filter({ !$0.isOnLoan }).sorted(by: { $0.overall < $1.overall }), squad.count > 20 else { fail("squad") }
 
@@ -52,7 +53,7 @@ extension UITestHarness {
         let contract = buyer.negotiatePersonalTerms(playerId: star.id, wage: max(20_000, star.wage * 4), years: 4)
         expect(contract.kind == .completed, "no contract: \(contract.message)")
         expect(pass(buyer, to: seller, star) != nil && offer(star, in: seller).status == .completed, "the seller did not hear it is done")
-        seller.adoptSharedWorld(clone(buyer))
+        send(buyer, to: seller, since: &agreed)
         expect(owner(of: star, in: seller) == mine && owner(of: star, in: buyer) == mine, "the clubs disagree on who has him")
         expect((seller.userClub?.finances.balance ?? 0) == money + star.value * 2, "the seller was not paid")
 
@@ -67,7 +68,7 @@ extension UITestHarness {
         _ = pass(seller, to: buyer, youngster)
         expect(owner(of: youngster, in: buyer) == mine, "the loan did not go through")
         _ = pass(buyer, to: seller, youngster)
-        seller.adoptSharedWorld(clone(buyer))
+        send(buyer, to: seller, since: &agreed)
         expect(owner(of: youngster, in: seller) == mine, "the lender still has him")
 
         step("a refusal")
@@ -93,8 +94,12 @@ extension UITestHarness {
         _ = buyer.receiveFriendOffer(fromSeller)
         expect(offer(crossed, in: buyer).status == .withdrawn && offer(crossed, in: seller).status == .withdrawn, "the two sides ended up apart")
 
-        // Out of turn, nothing that changes the world goes through.
-        expect(seller.negotiateTransferFee(playerId: star.id, fee: 1).kind == .rejected, "a bid went in out of turn")
+        // Alone in the world, nothing that changes both clubs goes through.
+        seller.sharedWorldHoldsTurn = false
+        expect(seller.negotiateTransferFee(playerId: star.id, fee: 1).kind == .rejected, "a bid went in while the friend was away")
+        seller.sharedWorldHoldsTurn = true
+
+        await checkTogether(mine: mine, theirs: theirs)
         NSLog("FRIEND CHECK PASSED")
 
         // Left on screen: a live bid, as the seller sees it.
@@ -109,13 +114,20 @@ extension UITestHarness {
         return seller
     }
 
-    private static func enter(_ state: GameState, club: UUID, friend: UUID, turn: Bool) {
+    private static func enter(_ state: GameState, club: UUID, friend: UUID) {
         state.gameMode = .manageClub
         state.sharedWorldId = "friend-check"
         state.sharedWorldOpponentClubId = friend
-        state.sharedWorldHoldsTurn = turn
+        state.sharedWorldHoldsTurn = true
         state.takeOverExistingClub(clubId: club)
         state.beginCareer(challenge: nil, ironman: false)
+    }
+
+    private static func send(_ from: GameState, to: GameState, since agreed: inout GameState) {
+        guard let patch = from.changes(since: agreed), let data = WorldSync.encode(patch),
+              let received = WorldSync.decode(WorldPatch.self, from: data) else { fail("no changes to send") }
+        to.apply(received)
+        agreed = from.makeSnapshot()
     }
 
     private static func clone(_ state: GameState) -> GameState {
@@ -145,5 +157,204 @@ extension UITestHarness {
     private static func fail(_ problem: String) -> Never {
         NSLog("FRIEND CHECK FAILED: %@", problem)
         fatalError(problem)
+    }
+}
+
+// MARK: - Both players at the same time
+
+/// Two devices in one app: each side has its own game and coordinator, and
+/// every message goes through the real encoding.
+extension UITestHarness {
+
+    @MainActor
+    private static func checkTogether(mine: UUID, theirs: UUID) async {
+        step("two players in one world")
+        let start = await Task.detached(priority: .userInitiated) { GameState.makeFreshWorld() }.value
+        // Fresh worlds have new ids, so the clubs are found by standing again.
+        let sides = start.clubs.filter { $0.leagueTier == .eng1 }.sorted { $0.reputation > $1.reputation }
+        let hostClub = sides[0].id, guestClub = sides[1].id
+        let host = clone(start), guest = clone(start)
+        enter(host, club: hostClub, friend: guestClub)
+        enter(guest, club: guestClub, friend: hostClub)
+        host.sharedWorldTurn = 2
+        for game in [host, guest] { game.savesDisabled = true }
+        let rooms = RoomManager.localPair()
+        let a = WorldCoordinator(room: rooms.host, gameState: host)
+        let b = WorldCoordinator(room: rooms.guest, gameState: guest)
+        host.worldCoordinator = a
+        guest.worldCoordinator = b
+        a.open("friend-check", club: hostClub, friend: guestClub)
+        b.open("friend-check", club: guestClub, friend: hostClub)
+        rooms.guest.send(.worldStatus(turn: 0, holdsTurn: true))
+        await until("the guest took the host's world") { guest.sharedWorldTurn == 2 }
+        await settle(host, guest)
+
+        step("signings by both")
+        let free = host.freeAgents.sorted { $0.overall > $1.overall }.prefix(3).map(\.id)
+        guard free.count == 3 else { fail("no free agents") }
+        // One each, and the same man by both in the same moment.
+        sign(free[0], for: host)
+        sign(free[1], for: guest)
+        sign(free[2], for: host)
+        sign(free[2], for: guest)
+        await until("the signings arrived") {
+            [host, guest].allSatisfy {
+                $0.player(withId: free[0])?.club?.id == hostClub && $0.player(withId: free[1])?.club?.id == guestClub
+                    && $0.player(withId: free[2])?.club?.id == hostClub
+            }
+        }
+        await settle(host, guest)
+
+        step("moving on together")
+        let day = host.season.currentDate
+        a.pressContinue()
+        try? await Task.sleep(for: .milliseconds(500))
+        expect(host.season.currentDate == day, "the calendar moved with one player ready")
+        b.pressContinue()
+        await until("the calendar moved for both") { host.sharedWorldTurn == 3 && guest.sharedWorldTurn == 3 }
+        expect(host.season.currentDate > day, "the calendar stood still")
+        await settle(host, guest)
+        step("now \(host.season.currentDate)")
+
+        step("simulating five matches each")
+        a.simulate(.matches(5), stopsForMail: false)
+        b.simulate(.matches(5), stopsForMail: false)
+        await until("both simulations ended", seconds: 400) {
+            // The first to finish keeps the other company.
+            if a.simulating == nil, b.simulating != nil, !a.iAmReady, host.workingLabel == nil { a.simulate(.matches(1), stopsForMail: false) }
+            if b.simulating == nil, a.simulating != nil, !b.iAmReady, guest.workingLabel == nil { b.simulate(.matches(1), stopsForMail: false) }
+            return played(host, hostClub) >= 5 && played(guest, guestClub) >= 5
+        }
+        a.stopSimulating()
+        b.stopSimulating()
+        await until("the last step ended") { !a.iAmReady && !b.iAmReady && host.sharedWorldTurn == guest.sharedWorldTurn }
+        await settle(host, guest)
+        step("now \(host.season.currentDate)")
+
+        step("the two meet")
+        let derby = Fixture(homeClubId: guestClub, awayClubId: hostClub, matchWeek: host.season.currentWeek,
+                            date: host.season.currentDate, competition: GameState.preseasonFriendly)
+        for game in [host, guest] { game.season.fixtures.append(derby) }
+        await playLinked(host, guest, derby.id)
+        await settle(host, guest)
+
+        step("a 1v1")
+        await checkDuel()
+        a.stop()
+        b.stop()
+    }
+
+    /// Both play it live: a change at half-time by the guest, then full time.
+    @MainActor
+    private static func playLinked(_ host: GameState, _ guest: GameState, _ id: UUID) async {
+        guard let x = host.linkedMatch, let y = guest.linkedMatch else { fail("no linked match") }
+        host.matchSettings.speed = .turbo
+        x.shortestMinute = 0.02
+        x.choose(.play, fixtureId: id)
+        y.choose(.simulate, fixtureId: id)
+        try? await Task.sleep(for: .milliseconds(200))
+        expect(!x.isUnderway, "it started without agreement")
+        y.choose(.play, fixtureId: id)
+        await until("kick-off on both") { x.isUnderway && y.isUnderway }
+        expect(host.currentScreen == .liveMatch && guest.currentScreen == .liveMatch, "not on the match screen")
+        var changed: UUID?
+        await until("full time on both", seconds: 200) {
+            if y.myStop != nil {
+                if changed == nil, guest.liveMatch?.paused.minute == 46, let club = guest.userClub, let sub = club.tactics.substitutes.last {
+                    guest.swapIntoStartingXI(playerId: sub, replacing: club.tactics.startingXI[10])
+                    changed = sub
+                }
+                y.carryOn()
+            }
+            if x.myStop != nil { x.carryOn() }
+            return !x.isUnderway && !y.isUnderway
+        }
+        let first = host.season.fixtures.first { $0.id == id }, second = guest.season.fixtures.first { $0.id == id }
+        expect(first?.isPlayed == true && second?.isPlayed == true, "the result was not written")
+        expect(first?.result?.scoreLine == second?.result?.scoreLine, "two different results")
+        guard let changed else { fail("no half-time") }
+        expect(first?.result?.playerRatings[changed] != nil, "the guest's substitute never came on")
+        step("full time \(first?.result?.scoreLine ?? "?")")
+    }
+
+    @MainActor
+    private static func checkDuel() async {
+        let host = GameState.makeFreshWorld(), guest = GameState.makeFreshWorld()
+        for game in [host, guest] { game.savesDisabled = true; game.duelFriendId = UUID() }
+        let rooms = RoomManager.localPair()
+        let a = MatchCoordinator(room: rooms.host, gameState: host)
+        let b = MatchCoordinator(room: rooms.guest, gameState: guest)
+        await until("the clubs loaded") { !a.clubs.isEmpty && !b.clubs.isEmpty }
+        // Both may pick the same club.
+        for side in [a, b] {
+            guard let best = side.clubs.max(by: { $0.reputation < $1.reputation }) else { fail("no clubs to pick") }
+            side.selectClub(best)
+        }
+        await until("the picks arrived") { a.opponentClub != nil && b.opponentClub != nil }
+        for _ in 1...2 {
+            a.setReady()
+            b.setReady()
+            await until("match day") { host.currentScreen == .matchDay && guest.currentScreen == .matchDay }
+            guard let id = host.todaysUserFixture?.id, guest.todaysUserFixture?.id == id else { fail("no common match") }
+            await playLinked(host, guest, id)
+        }
+    }
+
+    private static func sign(_ id: UUID, for game: GameState) {
+        guard let i = game.clubs.firstIndex(where: { $0.id == game.userClubId }),
+              let player = game.freeAgents.first(where: { $0.id == id }) else { fail("no free agent") }
+        game.freeAgents.removeAll { $0.id == id }
+        game.clubs[i].players.append(player)
+    }
+
+    private static func played(_ game: GameState, _ club: UUID) -> Int {
+        game.season.fixtures.filter { $0.isPlayed && $0.involves(clubId: club) }.count
+    }
+
+    @MainActor
+    private static func until(_ what: String, seconds: Double = 120, _ done: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() {
+            if Date() > end { fail("never happened: \(what)") }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Waits until both tell the same story, and names what differs if not.
+    @MainActor
+    private static func settle(_ a: GameState, _ b: GameState) async {
+        let end = Date().addingTimeInterval(20)
+        while let problem = difference(a, b) {
+            if Date() > end { fail("the two worlds differ: \(problem)") }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private static func difference(_ a: GameState, _ b: GameState) -> String? {
+        if a.season.currentDate != b.season.currentDate { return "date \(a.season.currentDate) / \(b.season.currentDate)" }
+        if a.season.currentWeek != b.season.currentWeek { return "week" }
+        let first = Dictionary(a.season.fixtures.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        if first.count != b.season.fixtures.count { return "fixtures \(first.count) / \(b.season.fixtures.count)" }
+        for f in b.season.fixtures {
+            guard let other = first[f.id] else { return "a fixture only one has (\(f.competition) \(f.date))" }
+            if other.isPlayed != f.isPlayed || other.result?.scoreLine != f.result?.scoreLine { return "a result in \(f.competition) on \(f.date)" }
+        }
+        var homes: [UUID: UUID] = [:]
+        for club in a.clubs {
+            for p in club.players { if homes.updateValue(club.id, forKey: p.id) != nil { return "\(p.fullName) has two clubs" } }
+        }
+        var count = 0
+        for club in b.clubs {
+            for p in club.players {
+                count += 1
+                if homes[p.id] != club.id { return "\(p.fullName) is at \(club.name) for one only" }
+            }
+            if let other = a.club(withId: club.id), other.finances.balance != club.finances.balance {
+                return "money of \(club.name): \(other.finances.balance) / \(club.finances.balance)"
+            }
+        }
+        if count != homes.count { return "players \(homes.count) / \(count)" }
+        if Set(a.freeAgents.map(\.id)) != Set(b.freeAgents.map(\.id)) { return "free agents" }
+        return nil
     }
 }

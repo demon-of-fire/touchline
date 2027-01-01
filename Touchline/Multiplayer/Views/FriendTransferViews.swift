@@ -3,7 +3,7 @@ import SwiftUI
 /// One line about the friend's latest move, over whatever is on screen.
 struct FriendNotice: Identifiable, Equatable {
     let id = UUID()
-    let offerId: UUID
+    var offerId: UUID?
     let text: String
 }
 
@@ -26,7 +26,7 @@ struct FriendNoticeBanner: View {
                     HStack(spacing: 10) {
                         if mine {
                             Button("Answer") {
-                                openOffer = OpenOffer(id: notice.offerId)
+                                openOffer = notice.offerId.map { OpenOffer(id: $0) }
                                 world.notice = nil
                             }
                             .buttonStyle(.borderedProminent)
@@ -71,7 +71,7 @@ struct FriendOfferButtons: View {
         case (false, .pending): return "Waiting for your friend's answer"
         case (false, .counterOffer): return "Your friend named their terms"
         case (false, .personalTerms): return "Fee agreed. Offer him a contract"
-        default: return "Agreed. Complete it on your turn"
+        default: return "Agreed. Complete the deal"
         }
     }
 

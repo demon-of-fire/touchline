@@ -161,7 +161,7 @@ public struct SharedWorldView: View {
     private var activeSection: some View {
         VStack(spacing: 14) {
             switch phase {
-            case .lobby, .waitingForOpponent:
+            case .lobby:
                 waitingSection
             case .pickingClubs:
                 clubPickSection

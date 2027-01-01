@@ -93,7 +93,34 @@ public final class RoomManager: @unchecked Sendable {
         startPinging()
     }
 
+    /// The other end of an in-memory connection. Only the automated checks
+    /// use one, to run both players in one app.
+    @ObservationIgnored private weak var partner: RoomManager?
+    @ObservationIgnored private(set) var isLocal = false
+
+    static func localPair() -> (host: RoomManager, guest: RoomManager) {
+        let host = RoomManager(), guest = RoomManager()
+        for (room, other, role, name) in [(host, guest, PlayerRole.host, "Guest"), (guest, host, .guest, "Host")] {
+            room.partner = other
+            room.isLocal = true
+            room.role = role
+            room.opponentName = name
+            room.state = .connected
+        }
+        return (host, guest)
+    }
+
+    private func deliver(_ text: Data) {
+        guard let message = try? JSONDecoder().decode(MultiplayerMessage.self, from: text) else { return }
+        handleMessage(message)
+        messageStream?.yield(message)
+    }
+
     public func send(_ message: MultiplayerMessage) {
+        if isLocal {
+            if let data = try? JSONEncoder().encode(message) { partner?.deliver(data) }
+            return
+        }
         guard let ws = webSocket else { return }
         do {
             let data = try JSONEncoder().encode(message)

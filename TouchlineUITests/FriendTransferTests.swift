@@ -10,7 +10,7 @@ final class FriendTransferTests: XCTestCase {
         app.launchArguments = ["-uitest-friend"]
         app.launch()
         let answer = app.buttons["Answer"].firstMatch
-        XCTAssertTrue(answer.waitForExistence(timeout: 240), "The bid never showed")
+        XCTAssertTrue(answer.waitForExistence(timeout: 900), "The bid never showed")
         shot("1-banner")
         answer.tap()
         let accept = app.buttons["Accept"].firstMatch

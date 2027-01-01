@@ -18,12 +18,6 @@ public struct ContentView: View {
 
     private var isOwner: Bool { gameState.gameMode == .createClub }
 
-    /// Changes made now would be replaced when the other player passes the turn.
-    private var isWaitingForTurn: Bool {
-        guard let world = gameState.worldCoordinator, gameState.sharedWorldId != nil else { return false }
-        return !world.canAdvance
-    }
-
     private var showsUpdate: Binding<Bool> {
         Binding(get: {
             switch gameState.currentScreen {
@@ -82,7 +76,7 @@ public struct ContentView: View {
             case .staff:
                 if isOwner { OwnerCareerTabView() } else { ClubHubView(area: .squad, page: .staff) }
             case .dashboard, .fixtures, .results:
-                if isOwner { OwnerCareerTabView() } else { DashboardView() }
+                if isOwner { OwnerCareerTabView() } else if gameState.duelFriendId != nil { DuelHomeView() } else { DashboardView() }
             case .news:
                 NewsFeedView()
             case .history:
@@ -94,9 +88,9 @@ public struct ContentView: View {
             case .standings:
                 StandingsView().hubScreen("League Table")
             case .transferHub, .playerSearch:
-                if isWaitingForTurn {
-                    ContentUnavailableView("Not Your Turn", systemImage: "hourglass",
-                                           description: Text("You can make transfers when your friend hands the world back."))
+                if gameState.waitsForFriendTurn {
+                    ContentUnavailableView("Waiting for Your Friend", systemImage: "hourglass",
+                                           description: Text("Transfers open when you are both in the world."))
                         .hubScreen("Transfers")
                 } else if isOwner { OwnerCareerTabView() } else { TransferHubView().hubScreen("Transfers") }
             case .training:
@@ -130,7 +124,7 @@ public struct ContentView: View {
             case .multiplayerLobby:
                 RoomView()
             case .multiplayerMatch:
-                MultiplayerMatchView()
+                if let match = gameState.multiplayerCoordinator { ClubPickerView(coordinator: match) } else { RoomView() }
             case .sharedWorld:
                 SharedWorldView()
             }
@@ -143,8 +137,9 @@ public struct ContentView: View {
         // the button seemed to do nothing until the app was restarted.
         .id(String(describing: gameState.currentScreen))
         .onChange(of: gameState.currentScreen) { _, screen in
-            guard screen == .mainMenu || screen == .multiplayer, gameState.sharedWorldId != nil else { return }
-            Task { await gameState.returnToOwnCareer() }
+            guard screen == .mainMenu || screen == .multiplayer else { return }
+            gameState.multiplayerCoordinator?.leave()
+            if gameState.sharedWorldId != nil { Task { await gameState.returnToOwnCareer() } }
         }
         // A heavy step is running on a background copy: the screen keeps
         // drawing, VoiceOver stays on this card, and taps wait.
@@ -2754,7 +2749,7 @@ public struct MatchDayView: View {
                         oddsRow(fixture: fixture)
                         MatchPreviewCard(fixture: fixture, home: home, away: away)
                         if gameState.gameMode == .manageClub { HeadToHeadCard(opponent: home.isUserClub ? away : home) }
-                        MindGamesCard(fixture: fixture)
+                        if !gameState.isAgainstFriend(fixture) { MindGamesCard(fixture: fixture) }
                     case .team:
                         lineupCard(fixture: fixture)
                     case .opponent:
@@ -2907,6 +2902,7 @@ public struct MatchDayView: View {
                 teamSheet(club)
                 Button {
                     // Changes from here on are for this match only.
+                    if gameState.isAgainstFriend(fixture) { gameState.linkedMatch?.choose(nil, fixtureId: fixture.id) }
                     gameState.beginEditingMatchdayLineup(for: fixture)
                     editingLineup = true
                 } label: {
@@ -2927,6 +2923,9 @@ public struct MatchDayView: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
+            if gameState.isAgainstFriend(fixture), let match = gameState.linkedMatch {
+                LinkedMatchButtons(match: match, fixture: fixture)
+            } else {
             Button {
                 gameState.currentScreen = .liveMatch
             } label: {
@@ -2954,6 +2953,7 @@ public struct MatchDayView: View {
             }
             .buttonStyle(.gfOutline)
             .accessibilityLabel("Simulate an instant match result")
+            }
         }
     }
 }

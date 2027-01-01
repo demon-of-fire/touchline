@@ -25,9 +25,10 @@ extension GameState {
     }
 
     /// Builds the summer programme for the manager's club.
-    func schedulePreseason(year: Int) {
-        guard gameMode == .manageClub, let user = userClub else { return }
-        let others = clubs.filter { !$0.isUserClub }
+    /// In a shared world it is built for the friend's club too.
+    func schedulePreseason(year: Int, for clubId: UUID? = nil) {
+        guard gameMode == .manageClub, let id = clubId ?? userClubId, let user = club(withId: id) else { return }
+        let others = clubs.filter { !isPlayerManaged($0) }
         guard others.count >= 6 else { return }
         let country = user.leagueTier.country
         let big = user.reputation >= 78
@@ -80,6 +81,7 @@ extension GameState {
             }
         }
 
+        guard id == userClubId else { return }
         addNews(headline: "Pre-Season Schedule Set",
                 body: lines.joined(separator: " ") + " Appearance fees and prize money go straight into the club's accounts.",
                 category: .general, sender: "First-Team Coach")

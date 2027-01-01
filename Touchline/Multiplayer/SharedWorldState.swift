@@ -12,19 +12,6 @@ extension GameState {
         club.isUserClub || club.id == sharedOpponentId
     }
 
-    /// The other player has a match to play before the calendar can go on.
-    /// On a day when both play, the player holding the turn goes first.
-    var sharedOpponentIsDue: Bool {
-        guard let sharedOpponentId,
-              let theirs = season.nextFixture(forClub: sharedOpponentId),
-              theirs.matchWeek <= season.currentWeek else { return false }
-        if let userClubId, let mine = season.nextFixture(forClub: userClubId),
-           mine.matchWeek <= season.currentWeek {
-            return theirs.date <= season.currentDate && mine.date > season.currentDate
-        }
-        return true
-    }
-
     /// Saves the career in memory, then puts the shared world in its place.
     @MainActor
     func openSharedWorld(id: String, world: GameState) {
@@ -39,20 +26,34 @@ extension GameState {
         sharedWorldHoldsTurn = world.sharedWorldHoldsTurn
     }
 
-    /// Takes in the other player's copy. Everything both share is replaced;
-    /// the inbox, bids, scouting and manager stay this player's own.
-    @MainActor
-    func adoptSharedWorld(_ world: GameState) {
-        let tactics = userClub?.tactics
-        let newSeason = world.season.year != season.year
+    /// Takes in the other device's world. This player's own club and
+    /// everything personal (inbox, bids, scouting, manager) stay as they are
+    /// here. `agreed` is the world both had before, to keep dealings made since.
+    func adoptSharedWorld(_ world: GameState, agreed: GameState? = nil) {
+        guard let uid = userClubId, let mine = userClub, let theirCopy = world.club(withId: uid) else { return }
         let knownMoves = Set(transferHistory.map(\.id))
         let knownResults = Set(season.fixtures.filter(\.isPlayed).map(\.id))
+
+        // Players this club let go that the other device still has here.
+        let squad = Set(mine.players.map(\.id))
+        let before = Set((agreed?.club(withId: uid)?.players ?? []).map(\.id)).union(theirCopy.players.map(\.id))
+        let left = before.subtracting(squad)
+        var sold: [(Player, UUID)] = []
+        var released: [Player] = []
+        if !left.isEmpty {
+            for club in clubs where club.id != uid {
+                sold += club.players.filter { left.contains($0.id) }.map { ($0, club.id) }
+            }
+            released = freeAgents.filter { left.contains($0.id) }
+        }
+        let ownRecords = transferHistory.filter { $0.fromClubId == uid || $0.toClubId == uid }
+        let ownInstallments = transferInstallments.filter { $0.payerClubId == uid || $0.payeeClubId == uid }
+
         clubs = world.clubs
         leagues = world.leagues
         season = world.season
         freeAgents = world.freeAgents
         transferHistory = world.transferHistory
-        transferInstallments = world.transferInstallments
         europeanCompetitions = world.europeanCompetitions
         europeanMatchweek = world.europeanMatchweek
         europeanQualifiers = world.europeanQualifiers
@@ -65,20 +66,31 @@ extension GameState {
         meritPaidLeagues = world.meritPaidLeagues
         centralInstalmentsPaid = world.centralInstalmentsPaid
         extras.restDaysTaken = world.extras.restDaysTaken
-        activeMatchFixtureId = nil
+        // The rest of football is the same story on both devices.
+        news = (news.filter(\.isInboxMessage) + world.news.filter { !$0.isInboxMessage })
+            .enumerated().sorted { ($1.element.date, $0.offset) < ($0.element.date, $1.offset) }.map(\.element)
+
         for idx in clubs.indices {
-            clubs[idx].isUserClub = clubs[idx].id == userClubId
+            clubs[idx].isUserClub = clubs[idx].id == uid
             guard clubs[idx].isUserClub else { continue }
-            // Line-up changes made while waiting are kept.
-            if let tactics { clubs[idx].tactics = tactics }
-            clubs[idx].manager = manager.fullName
-            clubs[idx].ensureTacticalIntegrity()
-            if newSeason { seasonLedger = FinanceLedger(startingBalance: clubs[idx].finances.balance) }
+            let division = clubs[idx].leagueTier
+            clubs[idx] = mine
+            clubs[idx].isUserClub = true
+            clubs[idx].leagueTier = division
         }
-        if newSeason {
-            pendingTransferOffers = []
-            clinchedHonours = []
+        dropDuplicates(of: uid)
+        for (player, to) in sold where self.player(withId: player.id) == nil {
+            guard let i = clubs.firstIndex(where: { $0.id == to }) else { continue }
+            clubs[i].players.append(player)
+            clubs[i].ensureTacticalIntegrity()
         }
+        let free = Set(freeAgents.map(\.id))
+        freeAgents += released.filter { !free.contains($0.id) && self.player(withId: $0.id) == nil }
+
+        let records = Set(transferHistory.map(\.id))
+        transferHistory += ownRecords.filter { !records.contains($0.id) }
+        transferInstallments = world.transferInstallments.filter { $0.payerClubId != uid && $0.payeeClubId != uid } + ownInstallments
+        activeMatchFixtureId = todaysUserFixture?.id
         reportFriendNews(knownMoves: knownMoves, knownResults: knownResults)
     }
 
@@ -90,6 +102,7 @@ extension GameState {
         let world = worldCoordinator
         Task { @MainActor in world?.stop() }
         worldCoordinator = nil
+        linkedMatch = nil
         sharedWorldId = nil
         sharedWorldOpponentClubId = nil
         sharedWorldTurn = 0
@@ -108,6 +121,39 @@ extension GameState {
         let screen = currentScreen
         replaceContents(with: career)
         currentScreen = screen
+        workingLabel = nil
+    }
+
+    // MARK: - 1v1
+
+    /// Saves the career in memory, then sets up a one-off match against the
+    /// friend's club. Nothing of it is ever saved.
+    @MainActor
+    func openDuel(_ world: GameState, friend: UUID) {
+        if duelFriendId == nil, sharedWorldId == nil { try? SaveManager.shared.autoSaveNow(gameState: self) }
+        savesDisabled = true
+        liveMatch = nil
+        replaceContents(with: world)
+        duelFriendId = friend
+        selectTodaysUserFixture()
+        currentScreen = .matchDay
+    }
+
+    /// Puts the player's own career back after a 1v1.
+    @MainActor
+    func closeDuel() async {
+        linkedMatch = nil
+        multiplayerCoordinator = nil
+        guard duelFriendId != nil else { return }
+        duelFriendId = nil
+        liveMatch = nil
+        hasStartedCareer = false
+        workingLabel = "Loading your career…"
+        let career = await Task.detached(priority: .userInitiated) { TouchlineApp.loadWorld() }.value
+        let screen = currentScreen
+        replaceContents(with: career)
+        currentScreen = screen
+        savesDisabled = false
         workingLabel = nil
     }
 }

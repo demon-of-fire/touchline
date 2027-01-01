@@ -796,15 +796,16 @@ public struct PostMatchView: View {
 
     private var actions: some View {
         VStack(spacing: 10) {
+            if gameState.duelFriendId != nil, let match = gameState.multiplayerCoordinator {
+                DuelEndButtons(match: match)
+            } else {
             Button {
                 // Forget the finished match so the next match day selects the
                 // next fixture, never this one again.
                 CrowdAtmosphere.shared.silenceAll()
                 SoundManager.shared.stopAll()
                 gameState.closeFinishedMatch()
-                if let wc = gameState.worldCoordinator {
-                    wc.finishedMatch()
-                }
+                if gameState.linkedMatch?.isUnderway == false { gameState.linkedMatch?.close() }
                 gameState.currentScreen = .dashboard
             } label: {
                 Text("Continue")
@@ -815,6 +816,7 @@ public struct PostMatchView: View {
                     .foregroundStyle(.white)
             }
             // Just one button once the match is over: Continue.
+            }
         }
         .padding(.top, 4)
     }

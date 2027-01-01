@@ -46,7 +46,7 @@ extension GameState {
         for _ in 0..<400 {
             switch advanceCalendarOneDay() {
             case .matchDay: return true
-            case .seasonOver, .opponentTurn: return false
+            case .seasonOver: return false
             case .advanced: if deadlineDayDue { return false }
             }
         }

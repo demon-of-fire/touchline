@@ -1,9 +1,10 @@
 import SwiftUI
 
 public struct ClubPickerView: View {
+    @Environment(GameState.self) private var gameState
     let coordinator: MatchCoordinator
 
-    @State private var allClubs: [Club] = []
+    private var allClubs: [Club] { coordinator.clubs }
 
     @State private var searchText = ""
     @State private var selectedLeague: LeagueTier?
@@ -37,12 +38,14 @@ public struct ClubPickerView: View {
                 clubList
             }
         }
-        .task {
-            allClubs = await Task.detached(priority: .userInitiated) { DataLoader.loadAllData().0 }.value
-        }
         .stadiumBackground()
         .navigationTitle("Pick Your Club")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Leave") { gameState.currentScreen = .multiplayer }
+            }
+        }
         .searchable(text: $searchText, prompt: "Search clubs")
     }
 
@@ -80,7 +83,7 @@ public struct ClubPickerView: View {
                     Text("OPPONENT")
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(hex: "FFC857"))
-                    if coordinator.opponentClubName != nil {
+                    if coordinator.opponentClub != nil {
                         Text(coordinator.opponentReady ? "Ready" : "Has picked")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.green)
@@ -93,7 +96,7 @@ public struct ClubPickerView: View {
             }
             .padding(.horizontal, 4)
 
-            if coordinator.myClub != nil && coordinator.opponentClubName != nil {
+            if coordinator.myClub != nil && coordinator.opponentClub != nil {
                 Button {
                     coordinator.setReady()
                 } label: {
@@ -144,7 +147,7 @@ public struct ClubPickerView: View {
 
     private func clubRow(_ club: Club) -> some View {
         let isMyPick = coordinator.myClub?.id == club.id
-        let isOpponentPick = coordinator.opponentClubName == club.name
+        let isOpponentPick = coordinator.opponentClub?.name == club.name
         let disabled = isOpponentPick || coordinator.iAmReady
 
         return Button {

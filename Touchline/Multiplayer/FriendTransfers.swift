@@ -14,10 +14,10 @@ extension GameState {
         return offer.fromClubId == friend || offer.toClubId == friend
     }
 
-    /// Deals change the shared world, which only the turn holder may do.
+    /// Deals change both clubs, so both players have to be connected.
     var waitsForFriendTurn: Bool { sharedWorldId != nil && !sharedWorldHoldsTurn }
 
-    static let notYourTurn = "It is your friend's turn. You can finish this when they hand the world back."
+    static let notYourTurn = "Your friend is not connected. You can finish this when you are both in the world."
 
     func userOpponentOwns(_ playerId: UUID) -> Bool {
         sharedOpponentId.flatMap { club(withId: $0) }?.player(withId: playerId) != nil
@@ -278,7 +278,9 @@ extension GameState {
                 if let i = clubs[to].players.firstIndex(where: { $0.id == player.id }) {
                     clubs[to].players[i].loan?.promisedRole = terms.role.rawValue
                     clubs[to].players[i].loan?.recallClause = terms.recallClause
-                    clubs[to].players[i].loan?.appsAtStart = clubs[to].players[i].seasonStats.appearances
+                    // Read first: reading the clubs while writing to them is a crash.
+                    let appearances = clubs[to].players[i].seasonStats.appearances
+                    clubs[to].players[i].loan?.appsAtStart = appearances
                 }
                 clubs[to].ensureTacticalIntegrity()
                 pendingTransferOffers[idx].status = .completed
@@ -345,12 +347,12 @@ extension GameState {
             headline = "\(other) Accept Your Bid for \(name)"
             body = "Your friend took \(deal). Agree a contract with \(name) to finish the deal."
         case (false, .accepted):
-            // Goes straight through on the borrower's turn.
+            // Goes straight through while both are connected.
             if !waitsForFriendTurn {
                 return completeFriendLoan(offerId: offer.id) ? "\(name) joins you on loan from \(other)" : "The loan for \(name) fell through"
             }
             headline = "\(other) Agree to Lend \(name)"
-            body = "Your friend took \(deal). Complete it when it is your turn."
+            body = "Your friend took \(deal). Complete it when you are both connected."
         case (false, .rejected):
             headline = "\(other) Refuse to Sell \(name)"
             body = "Your friend turned down \(deal)."

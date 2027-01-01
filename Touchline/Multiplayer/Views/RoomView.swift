@@ -6,7 +6,6 @@ public struct RoomView: View {
     @State private var joinCode = ""
     @State private var showJoinField = false
     @State private var errorMessage: String?
-    @State private var coordinator: MatchCoordinator?
 
     public var body: some View {
         ScrollView {
@@ -78,6 +77,7 @@ public struct RoomView: View {
             .padding(.bottom, 32)
         }
         .stadiumBackground()
+        .onChange(of: room.opponentName) { _, name in if name != nil { pickClubs() } }
         .navigationTitle("Room")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -111,8 +111,8 @@ public struct RoomView: View {
         case .disconnected: return "Not connected"
         case .connecting: return "Connecting..."
         case .connected:
-            if let opp = room.opponentName { return "Connected — \(opp) is here" }
-            return "Connected — waiting for opponent"
+            if let opp = room.opponentName { return "Connected, \(opp) is here" }
+            return "Connected, waiting for opponent"
         case .error(let msg): return "Error: \(msg)"
         }
     }
@@ -138,10 +138,7 @@ public struct RoomView: View {
 
             if room.opponentName != nil {
                 Button {
-                    let coord = MatchCoordinator(room: room, role: room.role ?? .host)
-                    coordinator = coord
-                    gameState.multiplayerCoordinator = coord
-                    gameState.currentScreen = .multiplayerMatch
+                    pickClubs()
                 } label: {
                     MenuRowLabel(icon: "sportscourt.fill",
                                  title: "Pick Clubs",
@@ -151,6 +148,12 @@ public struct RoomView: View {
                 .accessibilityLabel("Pick clubs and start the match")
             }
         }
+    }
+
+    private func pickClubs() {
+        guard gameState.multiplayerCoordinator == nil else { return }
+        gameState.multiplayerCoordinator = MatchCoordinator(room: room, gameState: gameState)
+        gameState.currentScreen = .multiplayerMatch
     }
 
     private func createRoom() async {

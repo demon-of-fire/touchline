@@ -263,6 +263,13 @@ public final class GameState: Codable {
     public var sharedWorldTurn: Int = 0
     /// Whether this device may move the shared world forward.
     public var sharedWorldHoldsTurn: Bool = false
+    /// The match being played against the friend, here and on their device. Not saved.
+    var linkedMatch: LinkedMatch?
+    /// The friend's club in a one-off 1v1 match. Not saved.
+    @ObservationIgnored var duelFriendId: UUID?
+    /// The host's copy of the days being played: results and draws are read
+    /// from it, so both devices tell the same story. Not saved.
+    @ObservationIgnored var known: KnownWorld?
 
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the
@@ -613,6 +620,8 @@ public final class GameState: Codable {
         snapshot.sharedWorldOpponentClubId = sharedWorldOpponentClubId
         snapshot.sharedWorldTurn = sharedWorldTurn
         snapshot.sharedWorldHoldsTurn = sharedWorldHoldsTurn
+        snapshot.duelFriendId = duelFriendId
+        snapshot.known = known
         return snapshot
     }
 
@@ -857,8 +866,8 @@ public final class GameState: Codable {
     /// Moves the user's next match to today when its date has already gone
     /// by (after a sim or a week jump). Otherwise Home said "match day" but
     /// had no match dated today to play, and Continue did nothing.
-    func healOverdueUserFixture() {
-        guard let uid = userClubId, let next = season.nextFixture(forClub: uid),
+    func healOverdueUserFixture(of clubId: UUID? = nil) {
+        guard let uid = clubId ?? userClubId, let next = season.nextFixture(forClub: uid),
               !next.isPlayed, next.date < season.currentDate,
               let idx = season.fixtures.firstIndex(where: { $0.id == next.id }) else { return }
         season.fixtures[idx].date = season.currentDate
@@ -923,8 +932,6 @@ public final class GameState: Codable {
         case advanced(String)
         /// The user's next match day has arrived.
         case matchDay
-        /// The other player of a shared world has a match to play first.
-        case opponentTurn
         /// The season is over (or there is no club to manage).
         case seasonOver
     }
@@ -946,7 +953,6 @@ public final class GameState: Codable {
         guard let userClubId = userClubId else { return .seasonOver }
         healOverdueUserFixture()
         scheduleUserEuropeanTies()
-        if sharedOpponentIsDue { return .opponentTurn }
         guard let next = season.nextFixture(forClub: userClubId) else {
             // Campaign finished for the user: run the rest of the world weekly.
             advanceWeek()
@@ -979,7 +985,7 @@ public final class GameState: Codable {
     /// Fitness for days no week has paid for yet. A week restores it when it
     /// ends, so a Tuesday in Europe was played on Saturday's legs, and a
     /// pre-season of four friendlies ended with nobody fit for the opener.
-    private func restForADay() {
+    func restForADay() {
         let beforeOpener = season.currentWeek <= 1 && season.currentDate <= dateForWeek(1)
         guard beforeOpener || season.currentDate > dateForWeek(season.currentWeek) else { return }
         var world = clubs
@@ -993,7 +999,7 @@ public final class GameState: Codable {
 
     /// Simulates every unplayed fixture in matchweeks whose date has already passed,
     /// optionally leaving the user's own fixtures for the player to manage.
-    private func simulateDueWeeks(excludingUserMatch: Bool) {
+    func simulateDueWeeks(excludingUserMatch: Bool) {
         // Dates are stored as zero-padded "yyyy-MM-dd", which orders correctly as
         // plain strings. Comparing strings avoids parsing every fixture date on
         // every simulated day (thousands of DateFormatter calls per advance).
@@ -1016,6 +1022,7 @@ public final class GameState: Codable {
     /// the engine in parallel on every CPU core; the user's match, a live
     /// match, and a club's second match in the same batch run one at a time.
     func simulateFixtures(ids: [UUID]) {
+        let ids = known == nil ? ids : ids.filter { !takeKnownResult($0) }
         guard !ids.isEmpty else { return }
         let uid = userClubId
         var fixtureIndex: [UUID: Int] = [:]
@@ -1084,15 +1091,19 @@ public final class GameState: Codable {
     public func finishMatchweekAfterUserMatch() {
         // A European tie in midweek is still to be played: leave the week open
         // so the calendar takes the user to it before the round is completed.
+        if duelFriendId != nil { return }
         scheduleUserEuropeanTies()
+        // In a shared world the round is completed for both players at once.
+        if sharedWorldId != nil {
+            try? SaveManager.shared.autoSave(gameState: self)
+            return
+        }
         if let uid = userClubId,
            season.fixtures.contains(where: { $0.matchWeek == season.currentWeek && !$0.isPlayed && $0.involves(clubId: uid) }) {
             // Keep the played fixture active so the full-time report shows it.
             try? SaveManager.shared.autoSave(gameState: self)
             return
         }
-        // The round is completed by whichever player plays last.
-        if sharedOpponentIsDue { return }
         let matchDay = season.currentDate
         advanceWeek()
         // The day ends where it was played: the rest of the round is completed,
@@ -1398,10 +1409,14 @@ public final class GameState: Codable {
                 $0.matchweek == week && !$0.isPlayed && playedByUser["\($0.homeClubId)|\($0.awayClubId)"] == nil
                     && $0.homeClubId != userClubId && $0.awayClubId != userClubId
             }
-            let scores = playEuropeanMatches(others, competition: name, week: week)
-            competition.advanceMatchweek(week: week) { home, away in
-                if let score = playedByUser["\(home)|\(away)"] ?? scores["\(home)|\(away)"] { return score }
-                return self.playEuropeanMatch(home: home, away: away, competition: name, week: week)
+            if let played = known?.europe(competition, week: week) {
+                competition = played
+            } else {
+                let scores = playEuropeanMatches(others, competition: name, week: week)
+                competition.advanceMatchweek(week: week) { home, away in
+                    if let score = playedByUser["\(home)|\(away)"] ?? scores["\(home)|\(away)"] { return score }
+                    return self.playEuropeanMatch(home: home, away: away, competition: name, week: week)
+                }
             }
 
             let body = competition.competition.continent.organiser
@@ -2659,7 +2674,7 @@ public final class GameState: Codable {
         let week = cup.roundWeeks[cup.currentRoundIndex]
         let date = dateForWeek(week)
         let roundName = cup.currentRoundName
-        var pool = entrants.shuffled()
+        var pool = known?.draw(cup: cup.name, week: week, entrants: entrants) ?? entrants.shuffled()
         let twoLegs = roundName == "Semi-Final" && DomesticCups.hasTwoLeggedSemis(country: cup.country, kind: cup.kind)
         while pool.count >= 2 {
             let home = pool.removeFirst()
@@ -3133,11 +3148,13 @@ public final class GameState: Codable {
         // is run by the appointed manager, so it rotates too.)
         let userManages: (Club) -> Bool = { $0.isUserClub && self.gameMode == .manageClub }
         let assistantRotates = matchSettings.assistantRotatesTiredPlayers
-        if !userManages(homeClub) { homeClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { homeClub.rotateTiredStarters() }
-        if !userManages(awayClub) { awayClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { awayClub.rotateTiredStarters() }
+        // The friend picks their own side for a match between the two players.
+        let friendId = isAgainstFriend(fixture) ? matchFriendId : nil
+        if homeClub.id == friendId {} else if !userManages(homeClub) { homeClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { homeClub.rotateTiredStarters() }
+        if awayClub.id == friendId {} else if !userManages(awayClub) { awayClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { awayClub.rotateTiredStarters() }
         // AI managers pick a way of playing for this opponent.
-        if !userManages(homeClub) { MatchEngine.chooseAIStyle(for: homeClub, against: awayClub, isHome: true).apply(to: &homeClub.tactics) }
-        if !userManages(awayClub) { MatchEngine.chooseAIStyle(for: awayClub, against: homeClub, isHome: false).apply(to: &awayClub.tactics) }
+        if !userManages(homeClub), homeClub.id != friendId { MatchEngine.chooseAIStyle(for: homeClub, against: awayClub, isHome: true).apply(to: &homeClub.tactics) }
+        if !userManages(awayClub), awayClub.id != friendId { MatchEngine.chooseAIStyle(for: awayClub, against: homeClub, isHome: false).apply(to: &awayClub.tactics) }
         
         // Snapshot pre-match bans. Players who were already suspended when the
         // fixture kicked off have now served one match of that ban.
@@ -3281,7 +3298,7 @@ public final class GameState: Codable {
 
     /// The lineup screen shows who is really on the pitch and on the bench
     /// (after injuries, red cards and changes) during a live match.
-    private func syncUserLineupToPitch() {
+    func syncUserLineupToPitch() {
         guard let session = liveMatch, let uid = session.config.userClubId,
               let userIdx = clubs.firstIndex(where: { $0.id == uid }) else { return }
         let isHome = session.home.id == uid
@@ -5198,7 +5215,7 @@ public final class GameState: Codable {
         }
         let collapsed = jobSecurity.boardConfidence <= 12
         let poorRun = jobSecurity.gamesWithoutWin >= 4 || belowTarget >= 6
-        guard round >= 8, collapsed, poorRun else { return }
+        guard round >= 8, collapsed, poorRun, sharedWorldId == nil else { return }
         let sackedFrom = clubs[clubIdx]
         abandonLiveTransferTalks()
         clubs[clubIdx].isUserClub = false
@@ -5539,6 +5556,7 @@ public final class GameState: Codable {
             currentDate: preseasonDate
         )
         schedulePreseasonFriendlies(starting: startYearInt)
+        if let sharedOpponentId { schedulePreseason(year: startYearInt, for: sharedOpponentId) }
         activeMatchFixtureId = nil
         isMatchInProgress = false
         seedDomesticCups()
@@ -6901,7 +6919,7 @@ public final class GameState: Codable {
     /// Clears any club association, leaving the user unemployed but with a
     /// manager profile intact.
     public func goUnemployed() {
-        guard gameMode == .manageClub else { return }
+        guard gameMode == .manageClub, sharedWorldId == nil else { return }
         abandonLiveTransferTalks()
         if let previousIdx = clubs.firstIndex(where: { $0.isUserClub }) {
             clubs[previousIdx].manager = "Caretaker Manager"
@@ -6946,6 +6964,8 @@ public final class GameState: Codable {
     /// of the manager's own standing; unemployed users see more low-reputation
     /// openings, successful managers attract bigger clubs.
     public func generateJobOffers(maxCount: Int = 4, excludeUserClub: Bool = true) {
+        // Two people share this world as the managers of these two clubs.
+        if sharedWorldId != nil { return }
         guard gameMode == .manageClub, clubs.count > 2 else { return }
         let requestedCount = max(1, maxCount)
 
@@ -7030,6 +7050,8 @@ public final class GameState: Codable {
     /// reputation is high enough. An international post can be held alongside
     /// a club job, or on its own.
     func generateNationalTeamOffers() {
+        // Two people share this world as the managers of these two clubs.
+        if sharedWorldId != nil { return }
         guard Self.internationalFootballEnabled else { return }
         guard gameMode == .manageClub, managedNationalTeamId == nil, !nationalTeams.isEmpty else { return }
         // Not every search: federations change managers rarely.
@@ -7436,7 +7458,7 @@ public final class GameState: Codable {
             )
         } else if position > target.position + 4 {
             jobSecurity.boardConfidence = max(0, jobSecurity.boardConfidence - 20)
-            if jobSecurity.boardConfidence < 30 {
+            if jobSecurity.boardConfidence < 30, sharedWorldId == nil {
                 let sackedFrom = clubs[clubIdx]
                 abandonLiveTransferTalks()
                 clubs[clubIdx].isUserClub = false
