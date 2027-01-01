@@ -4,11 +4,19 @@ import Foundation
 /// each move across the way the server does. Runs only with -uitest-friend.
 extension UITestHarness {
 
+    static var checksFriends: Bool { ProcessInfo.processInfo.arguments.contains("-uitest-friend") }
+
+    private static func step(_ name: String) { NSLog("FRIEND CHECK: %@", name) }
+
     /// The seller's side with a fresh bid waiting, once every check passed.
+    /// Runs behind the splash: done before the first frame, it takes long
+    /// enough for iOS to end the launch.
     @MainActor
-    static func makeFriendState() -> GameState? {
-        guard ProcessInfo.processInfo.arguments.contains("-uitest-friend") else { return nil }
-        let buyer = GameState.makeFreshWorld()
+    static func makeFriendState() async -> GameState {
+        // Lets the splash draw first.
+        try? await Task.sleep(for: .milliseconds(500))
+        step("building the world")
+        let buyer = await Task.detached(priority: .userInitiated) { GameState.makeFreshWorld() }.value
         let sides = buyer.clubs.filter { $0.leagueTier == .eng1 }.sorted { $0.reputation > $1.reputation }
         guard sides.count > 3 else { fail("no clubs") }
         // Clubs of the same standing, so no player refuses the move.
@@ -26,6 +34,8 @@ extension UITestHarness {
 
         guard let squad = seller.userClub?.players.filter({ !$0.isOnLoan }).sorted(by: { $0.overall < $1.overall }), squad.count > 20 else { fail("squad") }
 
+        step("a sale")
+        await Task.yield()
         // A sale: a bid, a higher price, the price met, a contract, and the player moves.
         let star = squad[0]
         let money = seller.userClub?.finances.balance ?? 0
@@ -46,6 +56,8 @@ extension UITestHarness {
         expect(owner(of: star, in: seller) == mine && owner(of: star, in: buyer) == mine, "the clubs disagree on who has him")
         expect((seller.userClub?.finances.balance ?? 0) == money + star.value * 2, "the seller was not paid")
 
+        step("a loan")
+        await Task.yield()
         // A loan goes through as soon as the friend agrees.
         let youngster = squad[1]
         let terms = LoanProposal(wageShare: 50, fee: 10_000, role: .regular, recallClause: true, terms: .plain, purchaseFee: 0)
@@ -58,6 +70,8 @@ extension UITestHarness {
         seller.adoptSharedWorld(clone(buyer))
         expect(owner(of: youngster, in: seller) == mine, "the lender still has him")
 
+        step("a refusal")
+        await Task.yield()
         // A refusal keeps him where he is.
         let keeper = squad[2]
         _ = buyer.negotiateTransferFee(playerId: keeper.id, fee: keeper.value)
@@ -66,6 +80,8 @@ extension UITestHarness {
         _ = pass(seller, to: buyer, keeper)
         expect(offer(keeper, in: buyer).status == .rejected && owner(of: keeper, in: buyer) == theirs, "a refusal did not hold")
 
+        step("both at once")
+        await Task.yield()
         // Both move at once: one pulls out as the other accepts.
         let crossed = squad[3]
         _ = buyer.negotiateTransferFee(playerId: crossed.id, fee: crossed.value)
