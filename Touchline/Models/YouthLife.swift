@@ -111,7 +111,7 @@ extension GameState {
     }
 
     private func reportYouthRound(_ cup: YouthCup, name: String, ties: [YouthCup.Tie]) {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         let mineId = clubs[c].id
         guard let tie = ties.first(where: { $0.homeId == mineId || $0.awayId == mineId }) else {
             if let winner = cup.winnerId {
@@ -156,7 +156,7 @@ extension GameState {
     /// At each international break: who is away with his country, at senior
     /// and under-21 level. A squad is 23 strong.
     func announceCallUps() {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         let places: [PositionCategory: Int] = [.goalkeeper: 3, .defender: 8, .midfielder: 7, .forward: 5]
         let mine = clubs[c].players.filter { !$0.isInjured && $0.rushedReturn == nil }
         let nations = Set(mine.map { $0.nationality })

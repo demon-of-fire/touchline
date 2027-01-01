@@ -99,13 +99,13 @@ extension GameState {
     /// A late deal between two other clubs: a bigger club pays over the odds
     /// for a smaller club's best player. Nil when nothing gets done.
     private func deadlineDayDeal() -> String? {
-        let candidates = clubs.indices.filter { !clubs[$0].isUserClub && clubs[$0].finances.transferBudget > 500_000 }
+        let candidates = clubs.indices.filter { !isPlayerManaged(clubs[$0]) && clubs[$0].finances.transferBudget > 500_000 }
         guard let buyerIdx = candidates.randomElement() else { return nil }
         let buyer = clubs[buyerIdx]
         let country = buyer.leagueTier.country
         // Sellers: smaller clubs in the same country.
         let sellers = clubs.indices.filter {
-            $0 != buyerIdx && !clubs[$0].isUserClub && clubs[$0].leagueTier.country == country
+            $0 != buyerIdx && !isPlayerManaged(clubs[$0]) && clubs[$0].leagueTier.country == country
                 && clubs[$0].reputation < buyer.reputation && clubs[$0].players.count > 18
         }
         guard let sellerIdx = sellers.randomElement() else { return nil }

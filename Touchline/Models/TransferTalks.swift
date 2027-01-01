@@ -136,6 +136,11 @@ extension GameState {
         guard isTransferWindowOpen else {
             return NegotiationReply(.walkedAway, "The transfer window is closed. \(transferWindowStatus).")
         }
+        if seller.id == sharedOpponentId {
+            return bidToFriend(player: player, seller: seller, buyer: clubs[buyerIdx], fee: fee, installments: installments,
+                               sellOnPercent: sellOnPercent, addOn: addOn, swapPlayerId: swapPlayerId)
+        }
+        if waitsForFriendTurn { return NegotiationReply(.rejected, Self.notYourTurn) }
         if let derby = rivalry(between: uid, and: seller.id) {
             return NegotiationReply(.walkedAway, "\(seller.name) will not sell \(player.fullName) to their \(derby.name) rivals at any price.")
         }
@@ -357,6 +362,10 @@ extension GameState {
         guard let uid = userClubId, let buyerIdx = clubs.firstIndex(where: { $0.id == uid }) else {
             return NegotiationReply(.walkedAway, "You do not control a club.")
         }
+        if waitsForFriendTurn { return NegotiationReply(.rejected, Self.notYourTurn) }
+        let talksId = liveTalksIndex(for: playerId).map { pendingTransferOffers[$0].id }
+        // However these talks end, the other player hears about it.
+        defer { reportFriendTalks(offerId: talksId) }
         if let signingBan { return NegotiationReply(.walkedAway, signingBan) }
         guard let lookup = player(withId: playerId) else {
             return NegotiationReply(.walkedAway, "That player is no longer available.")
@@ -452,7 +461,8 @@ extension GameState {
             offer.status = .completed
             offer.demandedWage = nil
             offer.weeksUntilResponse = 0
-            pendingTransferOffers[i] = offer
+            // A swap removes offers, so the position may have changed.
+            if let i = pendingTransferOffers.firstIndex(where: { $0.id == offer.id }) { pendingTransferOffers[i] = offer }
             clubs[buyerIdx].ensureTacticalIntegrity()
             let fromText = seller.map { " from \($0.name)" } ?? " on a free transfer"
             let feeText = seller == nil ? "" : " The fee: " + Self.dealStructureText(fee: offer.fee, installments: offer.installments, sellOnPercent: offer.sellOnPercent, addOn: offer.addOnAmount) + (swapName.map { " plus \($0)" } ?? "") + "."
@@ -493,6 +503,7 @@ extension GameState {
     /// Ends talks for a player the user was negotiating for.
     public func abandonTalks(playerId: UUID) {
         guard let i = liveTalksIndex(for: playerId) else { return }
+        if isFriendOffer(pendingTransferOffers[i]) { return endFriendTalks(offerId: pendingTransferOffers[i].id) }
         pendingTransferOffers[i].status = .withdrawn
         pendingTransferOffers[i].weeksUntilResponse = 0
     }

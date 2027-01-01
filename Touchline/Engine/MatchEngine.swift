@@ -71,6 +71,21 @@ public struct MatchEngine {
         /// Nobody is on the touchline (an instant result, or a live match
         /// skipped to the end), so the engine makes the user's forced changes.
         public var unattended = false
+        /// A match between two people: the other person's club, with their
+        /// assistant's orders and their man-marking.
+        public var friendClubId: UUID? = nil
+        public var friendAutoSubs: MatchSettings.AutoSubTiming = .off
+        public var friendAutoSubAggression: MatchSettings.AutoSubAggression = .balanced
+        public var friendMarking: MarkingOrder? = nil
+
+        /// Run by a person, so the engine leaves it alone.
+        func isManaged(_ clubId: UUID) -> Bool { clubId == userClubId || clubId == friendClubId }
+        func autoSubs(for clubId: UUID) -> MatchSettings.AutoSubTiming {
+            clubId == friendClubId ? friendAutoSubs : userAutoSubs
+        }
+        func autoSubAggression(for clubId: UUID) -> MatchSettings.AutoSubAggression {
+            !isManaged(clubId) ? .balanced : clubId == friendClubId ? friendAutoSubAggression : userAutoSubAggression
+        }
 
         public init(
             neutralVenue: Bool = false,
@@ -168,7 +183,7 @@ public struct MatchEngine {
 
     // MARK: - In-Match Player State
 
-    struct ActiveMatchPlayer {
+    struct ActiveMatchPlayer: Codable {
         var player: Player
         /// The position he is playing in this match.
         var slot: Position
@@ -314,7 +329,7 @@ public struct MatchEngine {
 
     // MARK: - Side State
 
-    struct SideState {
+    struct SideState: Codable {
         var active: [ActiveMatchPlayer]
         var departed: [ActiveMatchPlayer] = []
         var bench: [Player]
@@ -390,7 +405,7 @@ public struct MatchEngine {
 
     /// A match stopped part-way: everything the engine needs to carry on,
     /// plus the story so far.
-    public struct PausedMatch {
+    public struct PausedMatch: Codable {
         var home: SideState
         var away: SideState
         var events: [MatchEvent]
@@ -582,10 +597,10 @@ public struct MatchEngine {
             let extra = r.isExtraTime
             // Only the manager's own side changes while the match is stopped;
             // the other side's changes are the engine's.
-            if homeClub.id == config.userClubId {
+            if config.isManaged(homeClub.id) {
                 applyLineupChanges(club: homeClub, side: &r.home, isHome: true, minute: r.minute, extraTime: extra, events: &r.events)
             }
-            if awayClub.id == config.userClubId {
+            if config.isManaged(awayClub.id) {
                 applyLineupChanges(club: awayClub, side: &r.away, isHome: false, minute: r.minute, extraTime: extra, events: &r.events)
             }
             state = r
@@ -1260,8 +1275,8 @@ public struct MatchEngine {
     }
 
     private static func playMinute(_ minute: Int, state: inout PausedMatch, homeClub: Club, awayClub: Club, config: SimulationConfig) {
-        let userIsHome = homeClub.id == config.userClubId
-        let userIsAway = awayClub.id == config.userClubId
+        let userIsHome = config.isManaged(homeClub.id)
+        let userIsAway = config.isManaged(awayClub.id)
 
         // Legs tire.
         updateFatigue(&state.home, tactics: homeClub.tactics, weather: config.weather)
@@ -1273,16 +1288,16 @@ public struct MatchEngine {
         let extraTime = state.isExtraTime
         let homeGoalsNow = state.home.goals
         let awayGoalsNow = state.away.goals
-        if !userIsHome || autoSubsAllowed(config, minute: minute) {
+        if !userIsHome || autoSubsAllowed(config.autoSubs(for: homeClub.id), minute: minute) {
             aiSubstitutions(&state.home, opponentGoals: awayGoalsNow, club: homeClub, isHome: true, minute: minute,
-                            extraTime: extraTime, aggression: userIsHome ? config.userAutoSubAggression : .balanced,
-                            onlyChance: userIsHome && config.userAutoSubs == .halfTime,
+                            extraTime: extraTime, aggression: config.autoSubAggression(for: homeClub.id),
+                            onlyChance: userIsHome && config.autoSubs(for: homeClub.id) == .halfTime,
                             events: &state.events)
         }
-        if !userIsAway || autoSubsAllowed(config, minute: minute) {
+        if !userIsAway || autoSubsAllowed(config.autoSubs(for: awayClub.id), minute: minute) {
             aiSubstitutions(&state.away, opponentGoals: homeGoalsNow, club: awayClub, isHome: false, minute: minute,
-                            extraTime: extraTime, aggression: userIsAway ? config.userAutoSubAggression : .balanced,
-                            onlyChance: userIsAway && config.userAutoSubs == .halfTime,
+                            extraTime: extraTime, aggression: config.autoSubAggression(for: awayClub.id),
+                            onlyChance: userIsAway && config.autoSubs(for: awayClub.id) == .halfTime,
                             events: &state.events)
         }
 
@@ -1359,11 +1374,16 @@ public struct MatchEngine {
 
         // Did the manager's player just get hurt? Stop for him (live matches).
         if config.pauseForUserDecisions {
-            let userSide: SideState? = userIsHome ? state.home : (userIsAway ? state.away : nil)
+            func isWaiting(_ side: SideState) -> Bool {
+                side.active.contains { $0.isOnPitch && $0.mustComeOff && !$0.managerTold }
+            }
+            // With a person on each side, one injury is dealt with at a time.
+            let stopsHome = userIsHome && (!userIsAway || isWaiting(state.home))
+            let userSide: SideState? = stopsHome ? state.home : (userIsAway ? state.away : nil)
             if let side = userSide, let hurt = side.active.first(where: { $0.isOnPitch && $0.mustComeOff && !$0.managerTold }) {
                 state.injuredUserPlayerId = hurt.player.id
                 state.stopReason = "\(hurt.player.fullName) can't carry on. Choose who replaces him."
-                if userIsHome {
+                if stopsHome {
                     if let i = state.home.active.firstIndex(where: { $0.player.id == hurt.player.id }) { state.home.active[i].managerTold = true }
                 } else if let i = state.away.active.firstIndex(where: { $0.player.id == hurt.player.id }) {
                     state.away.active[i].managerTold = true
@@ -1395,10 +1415,10 @@ public struct MatchEngine {
     private static func applyMarking(_ state: inout PausedMatch, config: SimulationConfig) {
         for i in state.home.active.indices where state.home.active[i].markingFactor != 1 { state.home.active[i].markingFactor = 1 }
         for i in state.away.active.indices where state.away.active[i].markingFactor != 1 { state.away.active[i].markingFactor = 1 }
-        guard let order = config.marking else { return }
         func place(_ id: UUID, in side: SideState) -> Int? {
             side.active.firstIndex { $0.player.id == id && $0.isOnPitch }
         }
+        for order in [config.marking, config.friendMarking].compactMap({ $0 }) {
         if let m = place(order.markerId, in: state.home), let t = place(order.targetId, in: state.away) {
             let grip = markingGrip(marker: state.home.active[m].player, target: state.away.active[t].player,
                                    markerFatigue: state.home.active[m].currentFatigue)
@@ -1412,10 +1432,11 @@ public struct MatchEngine {
             state.away.active[m].markingFactor = markerFactor
             state.away.active[m].currentFatigue = min(100, state.away.active[m].currentFatigue + fatiguePerMinute(state.away.active[m], drain: markerExtraDrain))
         }
+        }
     }
 
-    private static func autoSubsAllowed(_ config: SimulationConfig, minute: Int) -> Bool {
-        switch config.userAutoSubs {
+    private static func autoSubsAllowed(_ timing: MatchSettings.AutoSubTiming, minute: Int) -> Bool {
+        switch timing {
         case .off: return false
         case .halfTime: return minute == 46
         case .secondHalf: return minute >= 60
@@ -2281,7 +2302,7 @@ public struct MatchEngine {
         for isHome in [true, false] {
             var side = isHome ? state.home : state.away
             let club = isHome ? homeClub : awayClub
-            let isUser = club.id == config.userClubId
+            let isUser = config.isManaged(club.id)
             for idx in side.active.indices where side.active[idx].isOnPitch && side.active[idx].mustComeOff {
                 if isUser && config.pauseForUserDecisions && !side.active[idx].managerTold { continue }
                 if side.canSubstitute(atMinute: minute, extraTime: state.isExtraTime),

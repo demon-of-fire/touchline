@@ -374,7 +374,7 @@ struct MailRow: View {
                 }
             }
 
-            if let offer = linkedOffer, offer.isLive {
+            if let offer = linkedOffer, offer.isLive || gameState.isFriendOffer(offer) {
                 offerActions(offer)
                     .padding(.leading, 42)
             } else if let offer = linkedOffer {
@@ -403,7 +403,11 @@ struct MailRow: View {
     @ViewBuilder
     private func offerActions(_ offer: TransferOffer) -> some View {
         let playerName = gameState.player(withId: offer.playerId)?.player.fullName ?? "the player"
-        if offer.isIncoming {
+        if gameState.isFriendOffer(offer) {
+            FriendOfferButtons(offer: offer)
+        } else if gameState.waitsForFriendTurn {
+            Text(GameState.notYourTurn).font(.caption).foregroundStyle(.secondary)
+        } else if offer.isIncoming {
             HStack(spacing: 10) {
                 Button {
                     negotiatingOfferId = offer.id

@@ -148,7 +148,7 @@ extension GameState {
     /// The owner's club in the clubs array.
     var ownerClubIndex: Int? {
         guard gameMode == .createClub else { return nil }
-        return clubs.firstIndex(where: { $0.isUserClub })
+        return userClubIndex
     }
 
     /// The slot just processed was a Wednesday. Weekly money (and weekly
@@ -1148,6 +1148,6 @@ extension GameState {
 
     /// The owner's players with live bids on deadline day.
     public var ownerLiveIncomingBids: [TransferOffer] {
-        pendingTransferOffers.filter { $0.isIncoming && $0.isLive && !$0.isLoan }
+        pendingTransferOffers.filter { $0.isIncoming && $0.isLive && !$0.isLoan && (!isFriendOffer($0) || isMyMove($0)) }
     }
 }

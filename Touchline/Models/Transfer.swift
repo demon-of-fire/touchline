@@ -56,6 +56,11 @@ public struct TransferOffer: Codable, Identifiable, Hashable {
     public var thinkingReason: String? = nil
     /// One of the buyer's players going the other way.
     public var swapPlayerId: UUID? = nil
+    /// Counts the moves in talks between two people sharing a world, so
+    /// both devices know which copy is newer.
+    public var friendRevision: Int = 0
+    /// The loan terms on the table in those talks.
+    public var loanProposal: LoanProposal? = nil
     /// Talks paused right now.
     public var isThinking: Bool { !(thinkingReason ?? "").isEmpty && isLive }
 
@@ -130,6 +135,7 @@ public struct TransferOffer: Codable, Identifiable, Hashable {
         case offeredWage, contractYears, askingPrice, counterFee, demandedWage
         case isIncoming, negotiationRound, createdDate, weeksUntilResponse
         case installments, sellOnPercent, sellOnYears, addOnAmount, baseWageDemand, askPackage, thinkingReason, swapPlayerId
+        case friendRevision, loanProposal
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,6 +165,8 @@ public struct TransferOffer: Codable, Identifiable, Hashable {
         askPackage = try c.decodeIfPresent(Int.self, forKey: .askPackage)
         thinkingReason = try c.decodeIfPresent(String.self, forKey: .thinkingReason)
         swapPlayerId = try c.decodeIfPresent(UUID.self, forKey: .swapPlayerId)
+        friendRevision = try c.decodeIfPresent(Int.self, forKey: .friendRevision) ?? 0
+        loanProposal = try c.decodeIfPresent(LoanProposal.self, forKey: .loanProposal)
     }
 }
 
@@ -205,6 +213,8 @@ public struct NegotiationReply: Equatable {
         case walkedAway
         /// The deal is done.
         case completed
+        /// Sent to the other player in a shared world, who answers in person.
+        case sent
     }
     public var kind: Kind
     public var message: String

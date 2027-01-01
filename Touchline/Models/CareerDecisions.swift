@@ -64,7 +64,7 @@ extension GameState {
     public func answer(_ id: UUID, option: Int) -> String {
         guard let i = extras.decisions.firstIndex(where: { $0.id == id }) else { return "" }
         let card = extras.decisions.remove(at: i)
-        guard card.options.indices.contains(option), let c = clubs.firstIndex(where: { $0.isUserClub }) else { return "" }
+        guard card.options.indices.contains(option), let c = userClubIndex else { return "" }
         let outcome: String
         switch card.kind {
         case .rumour: outcome = answerRumour(card, option, c)

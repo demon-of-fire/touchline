@@ -178,7 +178,7 @@ extension GameState {
     @discardableResult
     public func acceptSponsorOffer(_ id: UUID) -> String {
         guard let idx = pendingSponsorOffers.firstIndex(where: { $0.id == id }),
-              let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return "That offer is no longer available." }
+              let clubIdx = userClubIndex else { return "That offer is no longer available." }
         guard sponsorSlotsFree > 0 else { return "You already have three commercial partners." }
         let offer = pendingSponsorOffers.remove(at: idx)
         let deal = SponsorshipDeal(sponsorName: offer.sponsorName, tier: offer.tier, annualValue: offer.annualValue,
@@ -198,7 +198,7 @@ extension GameState {
 
     /// Pays an agency to find a partner. They do not always find one.
     public func hireSponsorAgency() -> String {
-        guard gameMode == .createClub, let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return "" }
+        guard gameMode == .createClub, let clubIdx = userClubIndex else { return "" }
         guard sponsorAgencyCooldown == 0 else {
             return "The agency is still working on your last brief. Try again in \(sponsorAgencyCooldown) week\(sponsorAgencyCooldown == 1 ? "" : "s")."
         }
@@ -274,7 +274,7 @@ extension GameState {
         guard let sale = clubsForSale.first(where: { $0.clubId == clubId }),
               let newIdx = clubs.firstIndex(where: { $0.id == clubId }) else { return false }
         let remaining = owner.personalWealth - sale.price
-        if let oldIdx = clubs.firstIndex(where: { $0.isUserClub }) {
+        if let oldIdx = userClubIndex {
             clubs[oldIdx].isUserClub = false
             if clubs[oldIdx].manager == "Interim Manager" { clubs[oldIdx].manager = "Caretaker Manager" }
         }

@@ -119,7 +119,7 @@ extension GameState {
     }
 
     private func applyTrainingWeek() {
-        guard extras.trainingWeek.count == 5, let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard extras.trainingWeek.count == 5, let c = userClubIndex else { return }
         let effect = trainingWeekEffect
         extras.skillDays += extras.trainingWeek.filter { $0 == .skills }.count
         for p in clubs[c].players.indices where clubs[c].players[p].injury == nil {
@@ -134,7 +134,7 @@ extension GameState {
     private func rewardSkillDays() {
         let days = extras.skillDays
         extras.skillDays = 0
-        guard days > 0, let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard days > 0, let c = userClubIndex else { return }
         var names: [String] = []
         for p in clubs[c].players.indices {
             let player = clubs[c].players[p]
@@ -188,7 +188,7 @@ extension GameState {
     /// Once a month the youngster's character moves towards his mentor's, and
     /// a good mentor may bring on his game as well.
     private func workWithMentors() {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         let ids = Set(clubs[c].players.map { $0.id })
         extras.mentoring.removeAll { !ids.contains($0.mentorId) || !ids.contains($0.pupilId) }
         func nearer(_ value: Int, _ target: Int) -> Int { target > value ? min(target, value + 2) : value }
@@ -229,7 +229,7 @@ extension GameState {
 
     /// One a month at most, for a player whose form has earned it.
     private func giveNickname() {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         let due = clubs[c].players.filter { player in
             guard player.nickname == nil, !player.isOnLoan else { return false }
             let recent = player.form.suffix(5)

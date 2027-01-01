@@ -263,6 +263,7 @@ public struct DashboardView: View {
                     }
                 } else {
                     NextMatchLine(verb: "Play")
+                    if let world { FriendCard(world: world) }
                     if gameState.isEndOfSeason, let review = gameState.lastSeasonReview {
                         Button {
                             gameState.showingSeasonReview = true
@@ -284,13 +285,21 @@ public struct DashboardView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if !gameState.isUnemployed {
+                VStack(spacing: 0) {
+                if world?.movingOnIn != nil {
+                    Button("Need More Time") { world?.needMoreTime() }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                }
                 Button(action: primaryAction) {
                     HubContinueLabel(title: primaryTitle, caption: primaryCaption)
                 }
-                .buttonStyle(.gfPrimary)
+                .buttonStyle(isWaitingForOpponent || world?.iAmReady == true ? .gfOutline : .gfPrimary)
+                .disabled(isWaitingForOpponent)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 8)
                 .accessibilityLabel(primaryCaption.map { "\(primaryTitle). \($0)" } ?? primaryTitle)
+                }
             }
         }
         .stadiumBackground()
@@ -319,6 +328,10 @@ public struct DashboardView: View {
             if let review = gameState.lastSeasonReview {
                 SeasonReviewScreen(review: review) {
                     gameState.showingSeasonReview = false
+                    if let world {
+                        if !world.iAmReady { world.pressContinue() }
+                        return
+                    }
                     gameState.startNewSeason()
                     try? SaveManager.shared.autoSave(gameState: gameState)
                 }
@@ -327,7 +340,7 @@ public struct DashboardView: View {
         }
         .fullScreenCover(isPresented: $showingCalendar, onDismiss: {
             // The calendar stops on deadline day: play it next.
-            if gameState.deadlineDayDue { showingDeadline = true }
+            openDeadlineDayIfDue()
         }) {
             CalendarAdvanceView { _ in
                 showingCalendar = false
@@ -339,7 +352,7 @@ public struct DashboardView: View {
                 .environment(gameState)
         }
         .onAppear {
-            if gameState.deadlineDayDue && !showingCalendar { showingDeadline = true }
+            if !showingCalendar { openDeadlineDayIfDue() }
         }
     }
 
@@ -406,7 +419,22 @@ public struct DashboardView: View {
 
     // MARK: Primary action
 
+    /// The shared world, when this career is one.
+    private var world: WorldCoordinator? { gameState.sharedWorldId == nil ? nil : gameState.worldCoordinator }
+    private var isWaitingForOpponent: Bool { world.map { !$0.isConnected } ?? false }
+
+    /// Deadline day plays itself in a shared world: two people are never
+    /// free for the same fifteen hours.
+    private func openDeadlineDayIfDue() {
+        if gameState.deadlineDayDue, gameState.sharedWorldId == nil { showingDeadline = true }
+    }
+
     private var primaryTitle: String {
+        if let world {
+            if !world.isConnected { return "Waiting for \(world.friendName)..." }
+            if world.simulating != nil { return "Simulating... Tap to Stop" }
+            if world.iAmReady { return "Ready" }
+        }
         if gameState.isEndOfSeason { return "Start New Season" }
         if let fixture = gameState.todaysUserFixture, let opponent = opponent(of: fixture) {
             return "Play vs \(opponent.name)"
@@ -416,6 +444,7 @@ public struct DashboardView: View {
     }
 
     private var primaryCaption: String? {
+        if let text = world?.statusMessage, !text.isEmpty { return text }
         if gameState.isEndOfSeason { return "Season \(gameState.season.year) is over" }
         if let fixture = gameState.todaysUserFixture {
             return fixture.cupRound.map { "\(fixture.competition) · \($0)" } ?? "\(fixture.competition) · Matchweek \(gameState.leagueRound(of: fixture))"
@@ -430,10 +459,18 @@ public struct DashboardView: View {
     }
 
     private func primaryAction() {
+        if isWaitingForOpponent { return }
+        if let world {
+            if world.simulating != nil { world.stopSimulating(); return }
+            if world.iAmReady { world.pressContinue(); return }
+            gameState.healOverdueUserFixture()
+        }
         if gameState.isEndOfSeason {
             // The season in review first; its button starts the next one.
             if gameState.lastSeasonReview != nil {
                 gameState.showingSeasonReview = true
+            } else if let world {
+                world.pressContinue()
             } else {
                 gameState.startNewSeason()
                 try? SaveManager.shared.autoSave(gameState: gameState)
@@ -441,14 +478,16 @@ public struct DashboardView: View {
         } else if gameState.todaysUserFixture != nil {
             // Today's fixture, freshly selected, so the last match can never reopen.
             if gameState.selectTodaysUserFixture() { gameState.currentScreen = .matchDay }
+        } else if let world {
+            world.pressContinue()
         } else if gameState.matchSettings.animateCalendar && gameState.nextUserFixture != nil {
             showingCalendar = true
         } else if gameState.gameMode == .manageClub {
-            // Stops on match day (the button then offers the match) or on
-            // transfer deadline day. Played on a background copy.
             Task {
-                await gameState.performInBackground("Moving to the next match…") { $0.advanceToMatchOrDeadline() }
-                if gameState.deadlineDayDue { showingDeadline = true }
+                await gameState.performInBackground("Moving to the next match…") { game in
+                    game.advanceToMatchOrDeadline()
+                }
+                openDeadlineDayIfDue()
                 UIAccessibility.post(notification: .screenChanged, argument: nil)
             }
         } else {

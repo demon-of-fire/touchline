@@ -13,6 +13,7 @@ import SwiftUI
 
 struct CalendarSimView: View {
     @Environment(GameState.self) private var gameState
+    @Environment(\.dismiss) private var dismiss
 
     @State private var running = false
     @State private var stopFlag: SimStopFlag?
@@ -91,7 +92,7 @@ struct CalendarSimView: View {
 
                 Section(header: Text("Stop for")) {
                     Toggle("Bids, the board, contracts and injuries", isOn: $stopForMail)
-                    if gameState.gameMode == .manageClub {
+                    if gameState.gameMode == .manageClub, gameState.sharedWorldId == nil {
                         Toggle("Transfer deadline day", isOn: $stopOnDeadline)
                     }
                 }
@@ -111,6 +112,13 @@ struct CalendarSimView: View {
     /// when it finishes or Stop is tapped.
     private func run(_ target: GameState.SimTarget) {
         guard !running else { return }
+        if gameState.sharedWorldId != nil, let world = gameState.worldCoordinator {
+            // Both move together: Home shows how far it has come.
+            guard world.isConnected else { status = world.statusMessage; return }
+            world.simulate(target, stopsForMail: stopForMail)
+            dismiss()
+            return
+        }
         running = true
         status = nil
         simDate = nil

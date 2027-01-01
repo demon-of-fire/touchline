@@ -81,7 +81,9 @@ jobs:
           PROJ=$( [ -f "project.yml" ] && echo "project.yml" || echo "Touchline/project.yml" )
           echo "Patching $PROJ to ${{ steps.version.outputs.version }}"
           sed -i.bak -E 's/(MARKETING_VERSION:[[:space:]]*)"?[0-9]+\.[0-9]+\.[0-9]+"?/\1"${{ steps.version.outputs.version }}"/' "$PROJ" || true
-          grep -n "MARKETING_VERSION" "$PROJ" || true
+          # Installed apps compare this number to find out about updates.
+          sed -i.bak -E 's/(CURRENT_PROJECT_VERSION:[[:space:]]*)[0-9]+/\1${{ github.run_number }}/' "$PROJ"
+          grep -nE "MARKETING_VERSION|CURRENT_PROJECT_VERSION" "$PROJ"
 
       - name: Select Xcode (latest available)
         run: |
@@ -172,8 +174,8 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/build-output"
           mv Touchline.ipa "$GITHUB_WORKSPACE/build-output/"
           SHA256=$(shasum -a 256 "$GITHUB_WORKSPACE/build-output/Touchline.ipa" | awk '{print $1}')
-          printf '{\n  "version": "%s",\n  "commit": "%s",\n  "ipa": "Touchline.ipa",\n  "sha256": "%s"\n}\n' \
-            "${{ steps.version.outputs.version }}" "$GITHUB_SHA" "$SHA256" \
+          printf '{\n  "version": "%s",\n  "build": %s,\n  "commit": "%s",\n  "ipa": "Touchline.ipa",\n  "sha256": "%s"\n}\n' \
+            "${{ steps.version.outputs.version }}" "${{ github.run_number }}" "$GITHUB_SHA" "$SHA256" \
             > "$GITHUB_WORKSPACE/build-output/release-manifest.json"
           ls -la "$GITHUB_WORKSPACE/build-output/"
 

@@ -18,6 +18,16 @@ public struct ContentView: View {
 
     private var isOwner: Bool { gameState.gameMode == .createClub }
 
+    private var showsUpdate: Binding<Bool> {
+        Binding(get: {
+            switch gameState.currentScreen {
+            case .mainMenu, .settings: return AppUpdater.shared.isPrompting
+            case .dashboard: return AppUpdater.shared.isPrompting && !gameState.isSimulatingAhead
+            default: return false
+            }
+        }, set: { if !$0 { AppUpdater.shared.later() } })
+    }
+
     /// Home, match day, the match and full time dress for a European night
     /// when the next (or current) match is in Europe.
     private var europeanNight: EuropeanNight {
@@ -66,7 +76,7 @@ public struct ContentView: View {
             case .staff:
                 if isOwner { OwnerCareerTabView() } else { ClubHubView(area: .squad, page: .staff) }
             case .dashboard, .fixtures, .results:
-                if isOwner { OwnerCareerTabView() } else { DashboardView() }
+                if isOwner { OwnerCareerTabView() } else if gameState.duelFriendId != nil { DuelHomeView() } else { DashboardView() }
             case .news:
                 NewsFeedView()
             case .history:
@@ -78,7 +88,11 @@ public struct ContentView: View {
             case .standings:
                 StandingsView().hubScreen("League Table")
             case .transferHub, .playerSearch:
-                if isOwner { OwnerCareerTabView() } else { TransferHubView().hubScreen("Transfers") }
+                if gameState.waitsForFriendTurn {
+                    ContentUnavailableView("Waiting for Your Friend", systemImage: "hourglass",
+                                           description: Text("Transfers open when you are both in the world."))
+                        .hubScreen("Transfers")
+                } else if isOwner { OwnerCareerTabView() } else { TransferHubView().hubScreen("Transfers") }
             case .training:
                 if isOwner { OwnerCareerTabView() } else { ClubHubView(area: .training) }
             case .finances:
@@ -105,6 +119,14 @@ public struct ContentView: View {
                 InternationalHubView()
             case .playerDetail(let playerId):
                 PlayerDetailView(playerId: playerId)
+            case .multiplayer:
+                MultiplayerMenuView()
+            case .multiplayerLobby:
+                RoomView()
+            case .multiplayerMatch:
+                if let match = gameState.multiplayerCoordinator { ClubPickerView(coordinator: match) } else { RoomView() }
+            case .sharedWorld:
+                SharedWorldView()
             }
             }
             .stadiumBackground()
@@ -114,6 +136,11 @@ public struct ContentView: View {
         // on top when a button inside them changed the screen underneath, so
         // the button seemed to do nothing until the app was restarted.
         .id(String(describing: gameState.currentScreen))
+        .onChange(of: gameState.currentScreen) { _, screen in
+            guard screen == .mainMenu || screen == .multiplayer else { return }
+            gameState.multiplayerCoordinator?.leave()
+            if gameState.sharedWorldId != nil { Task { await gameState.returnToOwnCareer() } }
+        }
         // A heavy step is running on a background copy: the screen keeps
         // drawing, VoiceOver stays on this card, and taps wait.
         .disabled(gameState.workingLabel != nil)
@@ -133,6 +160,12 @@ public struct ContentView: View {
                 .accessibilityAddTraits(.isModal)
                 .transition(.opacity)
             }
+        }
+        // The friend's bids and answers in a shared world, on every screen.
+        .overlay(alignment: .top) { FriendNoticeBanner() }
+        // A newer build is offered on the menu or Home, never mid-match.
+        .sheet(isPresented: showsUpdate) {
+            UpdateView().environment(gameState)
         }
         // Awards nights (the Ballon d'Or in October, the Team of the Year in
         // January) take over the screen when they are held.
@@ -293,6 +326,21 @@ public struct MainMenuView: View {
                         }
                     }) {
                         DatapackListView()
+                    }
+                    Button { gameState.currentScreen = .multiplayer } label: {
+                        MenuRowLabel(icon: "person.2.fill",
+                                     title: "Multiplayer",
+                                     detail: "1v1 or shared world with a friend")
+                    }
+                    .buttonStyle(.gfOutline)
+                    .accessibilityLabel("Multiplayer. Play 1v1 or shared world with a friend")
+                    if let update = AppUpdater.shared.available {
+                        Button { AppUpdater.shared.isPrompting = true } label: {
+                            MenuRowLabel(icon: "arrow.down.circle.fill",
+                                         title: "Update Touchline",
+                                         detail: "Version \(update.version) is ready")
+                        }
+                        .buttonStyle(.gfOutline)
                     }
                     Button { gameState.currentScreen = .settings } label: {
                         MenuRowLabel(icon: "gearshape.fill", title: "Settings & Saves", detail: nil)
@@ -911,26 +959,7 @@ public struct SquadView: View {
             }
             .accessibilityLabel("Auto pick best eleven")
             Spacer()
-            Menu {
-                ForEach(FormationPreset.allCases) { formation in
-                    Button(formation.rawValue) {
-                        if let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) {
-                            gameState.clubs[idx].tactics.formation = formation
-                            // Your eleven, rearranged for the new shape.
-                            gameState.clubs[idx].fitLineupToFormation(repair: gameState.liveMatch == nil)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(club.tactics.formation.rawValue).font(.gfLabel(13))
-                    Image(systemName: "arrowtriangle.down.fill").accessibilityHidden(true).font(.system(size: 7))
-                }
-                .foregroundStyle(Color.gfNight)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Capsule().fill(Color.white))
-            }
-            .accessibilityLabel("Formation \(club.tactics.formation.rawValue). Change formation")
+            FormationMenu()
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
@@ -1103,7 +1132,7 @@ public struct TacticsView: View {
     private func updateTactics(_ mutate: (inout Tactics) -> Void) {
         // Update in place: removing and re-appending the club reordered the
         // whole world's club list on every tactical tweak.
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         var tactics = gameState.clubs[idx].tactics
         mutate(&tactics)
         gameState.clubs[idx].tactics = tactics
@@ -1226,11 +1255,7 @@ public struct TacticsView: View {
             GFSectionHeader(title: "Team Instructions", icon: "slider.horizontal.3")
             cycler("Formation", value: club.tactics.formation.rawValue, options: FormationPreset.allCases,
                    current: club.tactics.formation) { preset in
-                guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
-                gameState.clubs[idx].tactics.formation = preset
-                // Same players, rearranged for the new shape (no one is
-                // dropped). During a live match the bench stays as named.
-                gameState.clubs[idx].fitLineupToFormation(repair: gameState.liveMatch == nil)
+                gameState.setFormation(preset)
             }
             cycler("Mentality", value: club.tactics.mentality.displayName, options: Mentality.allCases,
                    current: club.tactics.mentality) { m in updateTactics { $0.mentality = m } }
@@ -1319,7 +1344,7 @@ public struct TacticsView: View {
 
     /// "CAPTAIN ⓘ  [CAM  B. FERNANDES  93]  CHANGE".
     private func choose(_ id: UUID?, for role: WritableKeyPath<Tactics, UUID?>) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].tactics[keyPath: role] = id
         // A captain picked by hand is the captain; nobody is standing in for him.
         if role == \.captain { gameState.clubs[idx].tactics.regularCaptain = nil }
@@ -2048,6 +2073,7 @@ private struct ActiveOfferRow: View {
 
     /// What the deal stands at, in one line.
     private var summary: String {
+        if gameState.isFriendOffer(offer) { return "\(otherClubName): \(gameState.friendDealText(offer))" }
         if offer.isIncoming {
             return offer.isLoan ? "\(otherClubName) want him on loan" : "\(otherClubName) offer \(Player.formatCurrency(offer.fee))"
         }
@@ -2059,6 +2085,7 @@ private struct ActiveOfferRow: View {
     }
 
     private var waitingLine: String? {
+        if gameState.isFriendOffer(offer) { return nil }
         if offer.isThinking, let reason = offer.thinkingReason {
             return "Paused: \(reason). They come back within \(max(1, offer.weeksUntilResponse)) week\(offer.weeksUntilResponse == 1 ? "" : "s")."
         }
@@ -2092,7 +2119,9 @@ private struct ActiveOfferRow: View {
 
     @ViewBuilder
     private var buttons: some View {
-        if offer.isIncoming {
+        if gameState.isFriendOffer(offer) {
+            FriendOfferButtons(offer: offer)
+        } else if offer.isIncoming {
             Button(offer.isLoan ? "Agree Loan" : "Accept") { gameState.acceptIncomingOffer(offerId: offer.id) }
                 .buttonStyle(.borderedProminent)
             Button("Negotiate") { negotiating = true }
@@ -2678,6 +2707,7 @@ public struct PlayerSearchView: View {
 public struct MatchDayView: View {
     @Environment(GameState.self) private var gameState
     @State private var editingLineup = false
+    @State private var editingTactics = false
     @State private var zone: Zone = .info
 
     enum Zone: String, CaseIterable { case info = "Info", team = "Team", opponent = "Opponent" }
@@ -2697,7 +2727,7 @@ public struct MatchDayView: View {
                         oddsRow(fixture: fixture)
                         MatchPreviewCard(fixture: fixture, home: home, away: away)
                         if gameState.gameMode == .manageClub { HeadToHeadCard(opponent: home.isUserClub ? away : home) }
-                        MindGamesCard(fixture: fixture)
+                        if !gameState.isAgainstFriend(fixture) { MindGamesCard(fixture: fixture) }
                     case .team:
                         lineupCard(fixture: fixture)
                     case .opponent:
@@ -2727,7 +2757,13 @@ public struct MatchDayView: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        KeepLineupBar()
+                        // A 1v1 has no usual lineup to go back to.
+                        if gameState.duelFriendId == nil { KeepLineupBar() }
+                        HStack {
+                            Text("Formation").font(.gfLabel(13)).foregroundStyle(.secondary)
+                            Spacer()
+                            FormationMenu()
+                        }
                         LineupEditorView()
                     }
                     .padding()
@@ -2741,6 +2777,22 @@ public struct MatchDayView: View {
                     }
                 }
             }        }
+        .sheet(isPresented: $editingTactics) {
+            NavigationStack {
+                TacticsView()
+                    .stadiumBackground()
+                    .navigationTitle("Tactics")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { editingTactics = false } } }
+            }
+        }
+    }
+
+    /// Changes from here on are for this match only. The friend already has
+    /// the side as it was, so being ready is taken back.
+    private func beginChanges(_ fixture: Fixture) {
+        if gameState.isAgainstFriend(fixture) { gameState.linkedMatch?.choose(nil, fixtureId: fixture.id) }
+        gameState.beginEditingMatchdayLineup(for: fixture)
     }
 
     private func hero(fixture: Fixture, home: Club, away: Club) -> some View {
@@ -2849,8 +2901,7 @@ public struct MatchDayView: View {
             VStack(spacing: 12) {
                 teamSheet(club)
                 Button {
-                    // Changes from here on are for this match only.
-                    gameState.beginEditingMatchdayLineup(for: fixture)
+                    beginChanges(fixture)
                     editingLineup = true
                 } label: {
                     Label("Manage Lineup", systemImage: "arrow.left.arrow.right")
@@ -2858,6 +2909,17 @@ public struct MatchDayView: View {
                 .buttonStyle(.gfOutline)
                 .padding(.horizontal, 30)
                 .accessibilityHint("Change your starting eleven and bench")
+                // In a career the Club screen has these; a 1v1 has no Club screen.
+                if gameState.duelFriendId != nil {
+                    Button {
+                        beginChanges(fixture)
+                        editingTactics = true
+                    } label: {
+                        Label("Tactics", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.gfOutline)
+                    .padding(.horizontal, 30)
+                }
             }
         }
     }
@@ -2870,6 +2932,9 @@ public struct MatchDayView: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
+            if gameState.isAgainstFriend(fixture), let match = gameState.linkedMatch {
+                LinkedMatchButtons(match: match, fixture: fixture)
+            } else {
             Button {
                 gameState.currentScreen = .liveMatch
             } label: {
@@ -2897,6 +2962,7 @@ public struct MatchDayView: View {
             }
             .buttonStyle(.gfOutline)
             .accessibilityLabel("Simulate an instant match result")
+            }
         }
     }
 }
@@ -4249,6 +4315,7 @@ public struct SettingsView: View {
     
     public var body: some View {
         List {
+            UpdateSettingsSection()
             Section(header: Text("Preferences")) {
                 Toggle(isOn: Binding(
                     get: { gameState.soundEnabled },
@@ -4721,12 +4788,12 @@ public struct FinancesView: View {
     }
 
     private func setTicketPricing(_ value: Double) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].finances.ticketPricing = max(0.6, min(1.6, value))
     }
 
     private func setSeasonTicketPricing(_ value: Double) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].finances.seasonTicketPricing = max(0.6, min(1.6, value))
     }
 
@@ -4792,6 +4859,9 @@ public struct NegotiationView: View {
         return gameState.pendingTransferOffers.first { $0.playerId == id && $0.isLive && !$0.isIncoming && !$0.isLoan }
     }
 
+    /// A person runs the selling club, so the answer takes as long as they do.
+    private func isFriend(_ club: Club?) -> Bool { club != nil && club?.id == gameState.sharedOpponentId }
+
     /// Personal terms are on the table: the fee is agreed, or he is a free agent.
     private func onTerms(club: Club?) -> Bool {
         club == nil || liveOffer?.status == .personalTerms
@@ -4828,6 +4898,12 @@ public struct NegotiationView: View {
             }
         }
         .onAppear(perform: primeFields)
+        // The friend answered while this screen was open.
+        .onChange(of: liveOffer?.friendRevision) { _, _ in
+            guard let offer = liveOffer, gameState.isFriendOffer(offer), offer.status != .pending else { return }
+            reply = nil
+            primeFields()
+        }
     }
 
     @State private var negotiationPage = 0
@@ -4863,6 +4939,7 @@ public struct NegotiationView: View {
                 .gfCard(padding: 14)
                 Text(club == nil
                      ? "A free agent: agree personal terms with the player."
+                     : isFriend(club) ? "Your friend runs \(club?.name ?? "this club"). They get your bid on their phone and answer it themselves. Then you agree personal terms with the player."
                      : "Two steps: agree the fee with \(club?.name ?? "the club"), then agree personal terms with the player. Both answer straight away.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -4900,6 +4977,8 @@ public struct NegotiationView: View {
         if let reply { return reply.message }
         if let offer = liveOffer {
             switch offer.status {
+            case .pending where isFriend(club):
+                return "Your bid of \(gameState.friendDealText(offer)) is with your friend. You can wait here or carry on."
             case .counterOffer:
                 return "\(club?.name ?? "The club") would accept \(Player.formatCurrency(offer.counterFee ?? offer.askingPrice)). Your last offer was \(Player.formatCurrency(offer.fee))."
             case .personalTerms:
@@ -4916,6 +4995,7 @@ public struct NegotiationView: View {
         if club == nil {
             return "My client is a free agent. Make him a fair offer and he will listen."
         }
+        if isFriend(club) { return "What will you offer your friend for \(player.lastName)?" }
         if let club, let user = gameState.userClub, gameState.rivalry(between: club.id, and: user.id) != nil {
             return "We will never sell to you. Not at any price."
         }
@@ -4961,6 +5041,7 @@ public struct NegotiationView: View {
                 // top is off screen once you have scrolled down to offer.
                 if let reply {
                     Label(reply.message, systemImage: reply.kind == .countered ? "arrow.left.arrow.right.circle.fill"
+                          : reply.kind == .sent ? "paperplane.fill"
                           : reply.kind == .feeAgreed || reply.kind == .completed ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
@@ -4968,7 +5049,7 @@ public struct NegotiationView: View {
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(reply.kind == .feeAgreed || reply.kind == .completed ? Color.gfMint.opacity(0.35)
-                                  : reply.kind == .countered ? Color.gfNavy : Color.lossRed.opacity(0.4)))
+                                  : reply.kind == .countered || reply.kind == .sent ? Color.gfNavy : Color.lossRed.opacity(0.4)))
                         .accessibilityLabel(reply.message)
                         .accessibilityAddTraits(.isStaticText)
                         .accessibilityFocused($replyFocused)
@@ -5066,7 +5147,7 @@ public struct NegotiationView: View {
                     .background(Capsule().fill(Color.gfNavy))
             }
             .accessibilityLabel("Player in exchange: \(chosen?.fullName ?? "none")")
-            if let chosen {
+            if let chosen, !isFriend(seller) {
                 Text("\(seller.name) count him as \(Player.formatCurrency(gameState.swapWorth(of: chosen, to: seller))) of the price. Lower your fee to match.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -5146,7 +5227,7 @@ public struct NegotiationView: View {
     }
 
     private func isRivalSeller(_ club: Club?) -> Bool {
-        guard let club, let userClub = gameState.userClub else { return false }
+        guard let club, !isFriend(club), let userClub = gameState.userClub else { return false }
         return gameState.rivalry(between: club.id, and: userClub.id) != nil
     }
 
@@ -5963,7 +6044,7 @@ public struct YouthAcademyView: View {
     }
 
     private func promote(_ prospect: Player) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if let promoted = gameState.clubs[clubIdx].promoteProspect(withId: prospect.id) {
             gameState.addNews(
                 headline: "\(promoted.fullName) Promoted to First Team",
@@ -5980,7 +6061,7 @@ public struct YouthAcademyView: View {
     }
 
     private func release(_ prospect: Player) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].releaseProspect(withId: prospect.id) != nil {
             outcomeMessage = "\(prospect.fullName) has been released from the academy."
         }
@@ -5989,7 +6070,7 @@ public struct YouthAcademyView: View {
     }
 
     private func hireScout() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if let scout = gameState.clubs[clubIdx].hireScout(quality: 4) {
             outcomeMessage = "\(scout.name) has joined as a scout. Academy intakes will improve."
             gameState.addNews(
@@ -6006,7 +6087,7 @@ public struct YouthAcademyView: View {
     }
 
     private func releaseScout(_ scout: StaffMember) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].releaseStaff(withId: scout.id) {
             outcomeMessage = "\(scout.name) has left the club."
         }
@@ -6015,7 +6096,7 @@ public struct YouthAcademyView: View {
     }
 
     private func upgradeAcademy() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].upgradeYouthAcademy() {
             outcomeMessage = "The youth academy is now Level \(gameState.clubs[clubIdx].youthAcademyLevel)."
         } else {
@@ -6026,7 +6107,7 @@ public struct YouthAcademyView: View {
     }
 
     private func upgradeTraining() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].upgradeTrainingGround() {
             outcomeMessage = "The training ground is now Level \(gameState.clubs[clubIdx].trainingFacilityLevel)."
         } else {

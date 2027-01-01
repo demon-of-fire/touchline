@@ -131,7 +131,7 @@ extension GameState {
     /// This season's are added unless he arrived after it kicked off, because
     /// his season total then includes games for someone else.
     func seedClubGames() {
-        guard !extras.clubGamesSeeded, let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard !extras.clubGamesSeeded, let idx = userClubIndex else { return }
         extras.clubGamesSeeded = true
         let clubId = clubs[idx].id
         let past = Dictionary((history.legends[clubId.uuidString] ?? []).map { ($0.id, $0.appearances) },

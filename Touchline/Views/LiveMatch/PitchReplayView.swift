@@ -217,6 +217,12 @@ public struct LiveMatchView: View {
     enum Pane: String, CaseIterable { case commentary = "Commentary", stats = "Stats", lineups = "Lineups" }
 
     private var fixture: Fixture? { gameState.activeMatchFixture }
+    /// Set when the other side is the friend: the same match on both devices.
+    private var linked: LinkedMatch? {
+        guard let match = gameState.linkedMatch, match.covers(fixture) else { return nil }
+        return match
+    }
+    private var isRunning: Bool { linked.map(\.isRunning) ?? isPlaying }
     private var session: LiveMatchSession? {
         guard let s = gameState.liveMatch, s.fixtureId == fixture?.id else { return nil }
         return s
@@ -302,6 +308,8 @@ public struct LiveMatchView: View {
         .navigationTitle(gameState.gameMode == .createClub ? "Watching" : "Live Match")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: prepare)
+        .onChange(of: gameState.linkedMatch?.revision) { _, _ in showLinkedMinute() }
+        .onChange(of: gameState.linkedMatch?.myStop) { _, _ in showLinkedStop() }
         .onDisappear {
             stopTicker()
             CrowdAtmosphere.shared.stopMatch()
@@ -396,6 +404,7 @@ public struct LiveMatchView: View {
 
     private func resumePlay() {
         withAnimation { touchline = nil }
+        if let linked { linked.carryOn(); return }
         startTicker()
     }
 
@@ -551,6 +560,7 @@ public struct LiveMatchView: View {
     private func controls(fixture: Fixture) -> some View {
         VStack(spacing: 10) {
         stopStrip
+        if let linked, inProgress { LinkedMatchStatus(match: linked) }
         if !inProgress && minute >= finalMinute {
             // The final whistle has gone: one button, Continue.
             Button {
@@ -566,6 +576,7 @@ public struct LiveMatchView: View {
             Menu {
                 ForEach(MatchSettings.Speed.allCases) { speed in
                     Button(speed.displayName) {
+                        if let linked { linked.setSpeed(speed); return }
                         gameState.matchSettings.speed = speed
                         if isPlaying { startTicker() }
                     }
@@ -583,7 +594,7 @@ public struct LiveMatchView: View {
 
             if manages && inProgress {
                 Button {
-                    stopForManager("TOUCHLINE")
+                    if let linked { linked.stop("TOUCHLINE") } else { stopForManager("TOUCHLINE") }
                 } label: {
                     Image(systemName: "person.2.badge.gearshape.fill")
                         .font(.title3.weight(.bold))
@@ -598,20 +609,21 @@ public struct LiveMatchView: View {
                     .buttonStyle(.gfPrimary)
             } else {
                 Button {
+                    if let linked { linked.stop("TOUCHLINE"); return }
                     isPlaying ? stopTicker() : startTicker()
                 } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: isRunning ? "pause.fill" : "play.fill")
                         .font(.title3.weight(.bold))
                 }
                 .buttonStyle(.gfPrimary)
-                .disabled(minute >= finalMinute && !inProgress)
-                .accessibilityLabel(isPlaying ? "Pause match" : "Play match")
+                .disabled((minute >= finalMinute && !inProgress) || (linked != nil && !isRunning))
+                .accessibilityLabel(isRunning ? "Pause match" : "Play match")
             }
 
             Button {
-                finish(fixture: fixture)
+                if let linked { linked.toggleSkip() } else { finish(fixture: fixture) }
             } label: {
-                Image(systemName: "forward.end.fill")
+                Image(systemName: linked?.wantsSkip == true ? "forward.end.circle.fill" : "forward.end.fill")
                     .font(.title3.weight(.bold))
             }
             .buttonStyle(.gfOutline)
@@ -800,6 +812,31 @@ public struct LiveMatchView: View {
         return "\(currentHomeGoals) - \(currentAwayGoals)"
     }
 
+    /// A minute of a match against the friend, played on the host's device.
+    private func showLinkedMinute() {
+        guard let linked, let session else { return }
+        let previous = minute
+        minute = session.isFinished ? finalMinute : session.paused.minutePlayed
+        guard minute > previous || session.isFinished else { return }
+        reveal(from: previous)
+        if linked.myStop == nil, touchline != nil { withAnimation { touchline = nil } }
+        if session.isFinished {
+            Haptics.matchEvent(.fullTime)
+            CrowdAtmosphere.shared.fullTime()
+            AccessibilityNotification.Announcement("Full time. \(scoreText).").post()
+        }
+    }
+
+    private func showLinkedStop() {
+        guard let linked else { return }
+        if let reason = linked.myStop {
+            if reason != "HALF-TIME", reason != "TOUCHLINE" { Haptics.matchEvent(.injury) }
+            stopForManager(reason)
+        } else {
+            withAnimation { touchline = nil }
+        }
+    }
+
     private func prepare() {
         // Never replay a finished match: if the active fixture has already
         // been played and we are not mid-replay, pick today's match instead.
@@ -810,6 +847,7 @@ public struct LiveMatchView: View {
             }
         }
         guard let fixture = fixture else { return }
+        if linked != nil { didSimulate = true }
         if !didSimulate {
             if !fixture.isPlayed {
                 gameState.applyTeamTalkIfNeeded()
@@ -829,6 +867,11 @@ public struct LiveMatchView: View {
         }
         // A screen-reader user follows the match in the Commentary tab.
         if voiceOverOn { pane = .commentary }
+        if linked != nil {
+            showLinkedMinute()
+            if linked?.myStop != nil { showLinkedStop() }
+            return
+        }
         startTicker()
     }
 
@@ -971,6 +1014,8 @@ public struct LiveMatchView: View {
     /// twice, jumping straight to the player of the match or crashing.
     private func finish(fixture: Fixture) {
         guard !finishing else { return }
+        // Both devices have already written the result.
+        if linked != nil { gameState.currentScreen = .postMatch; return }
         finishing = true
         stopTicker()
         touchline = nil

@@ -57,7 +57,7 @@ extension GameState {
     public func answerPressFollowUp(fixtureId: UUID, tone: PressTone) -> String {
         guard let fixture = season.fixtures.first(where: { $0.id == fixtureId }),
               let result = fixture.result,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return "" }
+              let idx = userClubIndex else { return "" }
         let potmId = result.manOfTheMatch
         switch tone {
         case .praise:

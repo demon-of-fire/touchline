@@ -43,7 +43,7 @@ struct TouchlineApp: App {
     }
 
     /// Reads the autosave (or builds a new world) off the main thread.
-    nonisolated private static func loadWorld() -> GameState {
+    nonisolated static func loadWorld() -> GameState {
         if let soaked = UITestHarness.makeSoakedWorld() { return soaked }
         do {
             let savedState = try SaveManager.shared.loadAutoSave()
@@ -54,6 +54,7 @@ struct TouchlineApp: App {
             savedState.isMatchInProgress = false
             savedState.compactArchivedResults()
             savedState.seedRivalriesIfNeeded()
+            savedState.repairUserClubMark()
             savedState.repairRoleRatings()
             savedState.seedClubGames()
             savedState.ensureGoalkeepersEverywhere()
@@ -84,10 +85,16 @@ struct TouchlineApp: App {
             }
             .task {
                 guard loading else { return }
+                if UITestHarness.checksFriends {
+                    gameState = await UITestHarness.makeFriendState()
+                    loading = false
+                    return
+                }
                 let world = await Task.detached(priority: .userInitiated) { Self.loadWorld() }.value
                 gameState.replaceContents(with: world, keepPreferences: false)
                 gameState.startPlayClock()
                 withAnimation(.easeOut(duration: 0.25)) { loading = false }
+                await AppUpdater.shared.check()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -95,7 +102,10 @@ struct TouchlineApp: App {
             // transient interruptions (Control Centre, notifications), and
             // encoding the whole world twice in a row there caused visible hitches.
             // The play clock runs while the app is in front.
-            if newPhase == .active, !loading { gameState.startPlayClock() }
+            if newPhase == .active, !loading {
+                gameState.startPlayClock()
+                Task { await AppUpdater.shared.check() }
+            }
             guard newPhase == .background else { return }
             gameState.stopPlayClock()
             // A freshly bootstrapped world is not a career; never let it

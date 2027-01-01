@@ -168,7 +168,7 @@ extension GameState {
     /// and academy, the bank for the medical department).
     @discardableResult
     public func requestFacilityUpgrade(_ kind: FacilityKind) -> String {
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return "You do not have a club." }
+        guard let idx = userClubIndex else { return "You do not have a club." }
         let level = facilityLevel(kind)
         guard level < 5 else { return "The \(kind.title.lowercased()) is already the best there is." }
         let cost = facilityUpgradeCost(kind)
@@ -212,7 +212,7 @@ extension GameState {
     /// for it, and a club that can't fill its ground won't build more seats.
     @discardableResult
     public func requestStadiumExpansion(seats requested: Int? = nil) -> String {
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return "You do not have a club." }
+        guard let idx = userClubIndex else { return "You do not have a club." }
         let club = clubs[idx]
         let seats = max(0, min(club.maxExpansionSeats, requested ?? club.defaultExpansionSeats))
         let cost = club.expansionCost(seats: seats)

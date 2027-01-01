@@ -46,6 +46,8 @@ extension GameState {
               pendingTransferOffers[idx].isIncoming, pendingTransferOffers[idx].isLive,
               !pendingTransferOffers[idx].isLoan else { return .unavailable }
         let offer = pendingTransferOffers[idx]
+        // The other player answers their own talks (see FriendTransfers).
+        guard !isFriendOffer(offer), !waitsForFriendTurn else { return .unavailable }
         let ceiling = buyerCeiling(for: offer)
         let buyerName = club(withId: offer.toClubId)?.name ?? "The buyer"
         let name = playerName(for: offer.playerId)

@@ -44,7 +44,7 @@ public enum LoanRole: String, CaseIterable, Identifiable, Codable {
 }
 
 /// One loan offer from the user.
-public struct LoanProposal: Equatable {
+public struct LoanProposal: Codable, Hashable {
     public var wageShare: Int
     public var fee: Int
     public var role: LoanRole
@@ -67,6 +67,8 @@ public enum LoanReply: Equatable {
     /// Their terms: wage share, loan fee, and the purchase fee if a clause is in the offer.
     case counter(wageShare: Int, fee: Int, purchaseFee: Int?, message: String)
     case refused(String)
+    /// Sent to the other player in a shared world, who answers in person.
+    case sent(String)
 }
 
 extension GameState {
@@ -99,7 +101,7 @@ extension GameState {
     public func proposeLoan(playerId: UUID, _ offer: LoanProposal) -> LoanReply {
         if let signingBan { return .refused(signingBan) }
         guard isTransferWindowOpen else { return .refused("Loans can only be agreed while a transfer window is open.") }
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let userIdx = userClubIndex,
               let parentIdx = clubs.firstIndex(where: { !$0.isUserClub && $0.player(withId: playerId) != nil }),
               let player = clubs[parentIdx].player(withId: playerId) else {
             return .refused("That player is not available.")
@@ -108,6 +110,10 @@ extension GameState {
         let borrower = clubs[userIdx]
         let p = player.lastName
         if player.isOnLoan { return .refused("\(player.fullName) is already out on loan.") }
+        if parent.id == sharedOpponentId {
+            return requestFriendLoan(player: player, parent: parent, borrower: borrower, offer)
+        }
+        if waitsForFriendTurn { return .refused(Self.notYourTurn) }
         if let derby = rivalry(between: parent.id, and: borrower.id) {
             return .refused("\(parent.name) will not lend a player to their \(derby.name) rivals.")
         }
@@ -284,7 +290,7 @@ extension GameState {
     /// promised games and didn't play. Run weekly while the window is open.
     func recallBrokenPromiseLoans() {
         guard isTransferWindowOpen, season.currentDate.dropFirst(5).hasPrefix("01"),
-              let userIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+              let userIdx = userClubIndex else { return }
         let broken = clubs[userIdx].players.filter {
             $0.loan?.recallClause == true && loanPromiseBroken($0, at: clubs[userIdx])
         }
@@ -306,7 +312,7 @@ extension GameState {
     /// Summer: a club whose loanee was let down won't lend to the user next
     /// season. Call before the loanees go home.
     func judgeLoanPromises() {
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let userIdx = userClubIndex else { return }
         for player in clubs[userIdx].players where loanPromiseBroken(player, at: clubs[userIdx]) {
             guard let loan = player.loan else { continue }
             loanBans[loan.parentClubId] = season.year
@@ -345,8 +351,10 @@ extension GameState {
         }
         let offer = pendingTransferOffers[oIdx]
         guard offer.isIncoming, offer.isLoan, offer.isLive else { return .refused("That request is no longer open.") }
+        if isFriendOffer(offer) { return counterFriendLoan(offerId: offerId, demand) }
+        if waitsForFriendTurn { return .refused(Self.notYourTurn) }
         guard isTransferWindowOpen else { return .refused("Loans can only be agreed while a transfer window is open.") }
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let userIdx = userClubIndex,
               let hostIdx = clubs.firstIndex(where: { $0.id == offer.toClubId }),
               let player = clubs[userIdx].player(withId: offer.playerId), !player.isOnLoan else {
             return .refused("That player is not available.")

@@ -11,7 +11,7 @@
 import Foundation
 
 /// Purchase terms attached to a loan.
-public enum LoanTerms: String, CaseIterable, Identifiable {
+public enum LoanTerms: String, CaseIterable, Identifiable, Codable {
     case plain = "Loan only"
     case option = "Option to buy"
     case obligation = "Obligation to buy"
@@ -68,11 +68,11 @@ extension GameState {
     /// Lists clubs that would take the user's player on loan, best match
     /// first. A good destination plays at a level where he will start.
     public func loanDestinations(forPlayerId playerId: UUID, limit: Int = 5) -> [Club] {
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let userIdx = userClubIndex,
               let player = clubs[userIdx].player(withId: playerId), !player.isOnLoan else { return [] }
         let home = clubs[userIdx]
         let candidates = clubs.filter { club in
-            guard !club.isUserClub,
+            guard !isPlayerManaged(club),
                   club.leagueTier.country == home.leagueTier.country,
                   club.leagueTier.level >= home.leagueTier.level,
                   club.players.count < 28,
@@ -105,7 +105,7 @@ extension GameState {
     @discardableResult
     public func loanOutPlayer(playerId: UUID, to destinationId: UUID) -> Bool {
         guard isTransferWindowOpen,
-              let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+              let userIdx = userClubIndex,
               let destIdx = clubs.firstIndex(where: { $0.id == destinationId }),
               let player = clubs[userIdx].player(withId: playerId),
               !player.isOnLoan,
@@ -174,7 +174,7 @@ extension GameState {
     public func requestLoan(playerId: UUID, wageShare: Int, terms: LoanTerms = .plain) -> LoanRequestResult {
         if let signingBan { return .refused(signingBan) }
         guard isTransferWindowOpen else { return .refused("Loans can only be agreed while a transfer window is open.") }
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let userIdx = userClubIndex,
               let parentIdx = clubs.firstIndex(where: { !$0.isUserClub && $0.player(withId: playerId) != nil }),
               let player = clubs[parentIdx].player(withId: playerId) else {
             return .refused("That player is not available.")
@@ -229,7 +229,7 @@ extension GameState {
     @discardableResult
     public func exerciseLoanOption(playerId: UUID) -> String {
         if let signingBan { return signingBan }
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let userIdx = userClubIndex,
               let loan = clubs[userIdx].player(withId: playerId)?.loan,
               let fee = loan.buyOptionFee ?? loan.obligationFee else { return "There is no purchase clause in this loan." }
         guard clubs[userIdx].finances.balance >= fee else {
@@ -272,7 +272,7 @@ extension GameState {
     @discardableResult
     public func endLoanEarly(playerId: UUID) -> Bool {
         guard isTransferWindowOpen,
-              let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+              let userIdx = userClubIndex,
               let loan = clubs[userIdx].player(withId: playerId)?.loan,
               clubs[userIdx].players.count > 16,
               var player = clubs[userIdx].removePlayer(withId: playerId) else { return false }
@@ -357,7 +357,7 @@ extension GameState {
     private func requestUserLoansFromAI() {
         let hasLoanListed = clubs.first(where: { $0.isUserClub })?.players.contains { $0.transferStatus == .loanListed } ?? false
         guard gameMode == .manageClub, Double.random(in: 0..<1) < (hasLoanListed ? 0.6 : 0.25),
-              let userIdx = clubs.firstIndex(where: { $0.isUserClub }),
+              let userIdx = userClubIndex,
               clubs[userIdx].players.count > 20 else { return }
         let home = clubs[userIdx]
         let xi = Set(home.tactics.startingXI + home.tactics.substitutes)
@@ -402,7 +402,7 @@ extension GameState {
         var deals = 0
         for parentIdx in clubs.indices.shuffled() where deals < 3 {
             let parent = clubs[parentIdx]
-            if parent.isUserClub && userManages { continue }
+            if isPlayerManaged(parent) && userManages { continue }
             guard parent.players.count > 23 else { continue }
             let xi = parent.startingXIAverageOverall
             guard let prospect = parent.players
@@ -411,7 +411,7 @@ extension GameState {
                 .max(by: { $0.potential < $1.potential }) else { continue }
             let hosts = clubs.indices.filter { idx in
                 let host = clubs[idx]
-                guard idx != parentIdx, !(host.isUserClub && userManages),
+                guard idx != parentIdx, !(isPlayerManaged(host) && userManages),
                       host.leagueTier.country == parent.leagueTier.country,
                       host.leagueTier.level > parent.leagueTier.level,
                       host.players.count < 25,

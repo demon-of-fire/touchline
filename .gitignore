@@ -28,3 +28,6 @@ npm-debug.log*
 .idea/
 .vscode/
 tools/.tm-cache/
+server/touchline-server
+server/zsign
+server/updates/

@@ -1592,7 +1592,11 @@ public enum AppScreen: Hashable, Codable {
     case news
     case history
     case playerDetail(UUID)
-    
+    case multiplayer
+    case multiplayerLobby
+    case multiplayerMatch
+    case sharedWorld
+
     private enum CodingKeys: String, CodingKey {
         case screenType
         case playerId
@@ -1662,6 +1666,14 @@ public enum AppScreen: Hashable, Codable {
         case .playerDetail(let uuid):
             try container.encode("playerDetail", forKey: .screenType)
             try container.encode(uuid, forKey: .playerId)
+        case .multiplayer:
+            try container.encode("multiplayer", forKey: .screenType)
+        case .multiplayerLobby:
+            try container.encode("multiplayerLobby", forKey: .screenType)
+        case .multiplayerMatch:
+            try container.encode("multiplayerMatch", forKey: .screenType)
+        case .sharedWorld:
+            try container.encode("sharedWorld", forKey: .screenType)
         }
     }
     

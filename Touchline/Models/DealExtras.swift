@@ -93,7 +93,7 @@ extension GameState {
     /// From January a player whose deal ends in the summer may sign for next
     /// season, for no fee and without asking his club.
     public func canPreContract(_ player: Player, at club: Club?) -> Bool {
-        guard gameMode == .manageClub, let user = userClub, let club, club.id != user.id, !player.isOnLoan,
+        guard gameMode == .manageClub, let user = userClub, let club, club.id != user.id, club.id != sharedOpponentId, !player.isOnLoan,
               (player.contract?.yearsRemaining ?? 2) <= 1, (1...5).contains(currentMonth), !isEndOfSeason,
               preContract(for: player.id) == nil else { return false }
         return rivalry(between: club.id, and: user.id) == nil
@@ -112,6 +112,7 @@ extension GameState {
     }
 
     public func offerPreContract(playerId: UUID, wage: Int, years: Int) -> NegotiationReply {
+        if waitsForFriendTurn { return NegotiationReply(.rejected, Self.notYourTurn) }
         if let signingBan { return NegotiationReply(.walkedAway, signingBan) }
         guard let user = userClub, let lookup = player(withId: playerId), let club = lookup.club,
               canPreContract(lookup.player, at: club) else {
@@ -276,7 +277,7 @@ extension GameState {
 
     /// Shows him to the fans: his number, and the shirts sold on the day.
     public func unveil(playerId: UUID, number: Int?) {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let c = userClubIndex,
               let p = clubs[c].players.firstIndex(where: { $0.id == playerId }) else { return }
         if let number, !clubs[c].players.contains(where: { $0.squadNumber == number && $0.id != playerId }) {
             clubs[c].players[p].squadNumber = number

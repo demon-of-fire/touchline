@@ -1,0 +1,62 @@
+name: Friend Transfer Check
+
+# Runs both sides of a shared world's transfer talks in the simulator.
+on:
+  push:
+    branches: [multiplayer]
+    paths:
+      - 'Touchline/Multiplayer/**'
+      - 'Touchline/App/FriendTransferCheck.swift'
+      - 'TouchlineUITests/FriendTransferTests.swift'
+      - '.github/workflows/friend-transfers.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: friend-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [testFriendBidIsAnsweredByThePlayer, testTwoPlayersShareAWorld, testTwoPlayersMeetInA1v1, testFormationPicker]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test in the simulator
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+          mkdir -p /tmp/touchline-shots
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" >/dev/null
+          set -o pipefail
+          xcodebuild test -project Touchline.xcodeproj -scheme Touchline -destination "id=$ID,arch=arm64" \
+            -parallel-testing-enabled NO \
+            -only-testing:TouchlineUITests/FriendTransferTests/${{ matrix.part }} CODE_SIGNING_ALLOWED=NO \
+            | grep -E "error:|Test Case|FRIEND|Fatal|\*\*|failed"
+      - name: Show what the app did
+        if: always()
+        run: |
+          xcrun simctl spawn booted log show --last 15m --predicate 'eventMessage CONTAINS "FRIEND CHECK"' --style compact | cut -c1-250 | tail -12 || true
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/Touchline*.ips 2>/dev/null | head -1); do
+            python3 - "$f" <<'PY'
+          import json, sys
+          d = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+          print("CRASH", d.get("exception"), d.get("termination"), d.get("asi"))
+          t = d["threads"][d.get("faultingThread", 0)]
+          for f in t["frames"][:25]:
+              print("  ", f.get("symbol", "?")[:170], f.get("sourceFile", ""), f.get("sourceLine", ""))
+          PY
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: friend-shots-${{ matrix.part }}
+          path: /tmp/touchline-shots
+          retention-days: 7

@@ -250,6 +250,27 @@ public final class GameState: Codable {
     /// When the app last came to the front. Not saved.
     @ObservationIgnored var playingSince: Date?
 
+    /// Multiplayer match coordinator (not saved).
+    @ObservationIgnored public var multiplayerCoordinator: MatchCoordinator?
+    /// Shared world coordinator (not saved).
+    @ObservationIgnored public var worldCoordinator: WorldCoordinator?
+
+    /// Persisted shared world ID so a session can be resumed after quitting.
+    public var sharedWorldId: String?
+    /// The opponent's club in the shared world (persisted for resume).
+    public var sharedWorldOpponentClubId: UUID?
+    /// How many times the shared world has changed hands. The higher copy is newer.
+    public var sharedWorldTurn: Int = 0
+    /// Whether this device may move the shared world forward.
+    public var sharedWorldHoldsTurn: Bool = false
+    /// The match being played against the friend, here and on their device. Not saved.
+    var linkedMatch: LinkedMatch?
+    /// The friend's club in a one-off 1v1 match. Not saved.
+    @ObservationIgnored var duelFriendId: UUID?
+    /// The host's copy of the days being played: results and draws are read
+    /// from it, so both devices tell the same story. Not saved.
+    @ObservationIgnored var known: KnownWorld?
+
     /// Where each club and player sits in `clubs`, for fast lookups. Never
     /// saved and never observed. Each entry is checked when used, and the
     /// whole index is rebuilt when one is wrong, so it can't go stale.
@@ -595,6 +616,12 @@ public final class GameState: Codable {
         snapshot.preferredLineup = preferredLineup
         snapshot.lastFinanceSnapshot = lastFinanceSnapshot
         snapshot.lastInternationalReport = lastInternationalReport
+        snapshot.sharedWorldId = sharedWorldId
+        snapshot.sharedWorldOpponentClubId = sharedWorldOpponentClubId
+        snapshot.sharedWorldTurn = sharedWorldTurn
+        snapshot.sharedWorldHoldsTurn = sharedWorldHoldsTurn
+        snapshot.duelFriendId = duelFriendId
+        snapshot.known = known
         return snapshot
     }
 
@@ -626,7 +653,9 @@ public final class GameState: Codable {
     /// Loads a saved career into this instance. Lands on the dashboard (or the
     /// job market for an unemployed manager) rather than mid-match.
     public func loadCareer(from loaded: GameState) {
+        closeSharedWorld()
         replaceContents(with: loaded)
+        repairUserClubMark()
         compactArchivedResults()
         repairRoleRatings()
         seedClubGames()
@@ -838,8 +867,8 @@ public final class GameState: Codable {
     /// Moves the user's next match to today when its date has already gone
     /// by (after a sim or a week jump). Otherwise Home said "match day" but
     /// had no match dated today to play, and Continue did nothing.
-    func healOverdueUserFixture() {
-        guard let uid = userClubId, let next = season.nextFixture(forClub: uid),
+    func healOverdueUserFixture(of clubId: UUID? = nil) {
+        guard let uid = clubId ?? userClubId, let next = season.nextFixture(forClub: uid),
               !next.isPlayed, next.date < season.currentDate,
               let idx = season.fixtures.firstIndex(where: { $0.id == next.id }) else { return }
         season.fixtures[idx].date = season.currentDate
@@ -957,7 +986,7 @@ public final class GameState: Codable {
     /// Fitness for days no week has paid for yet. A week restores it when it
     /// ends, so a Tuesday in Europe was played on Saturday's legs, and a
     /// pre-season of four friendlies ended with nobody fit for the opener.
-    private func restForADay() {
+    func restForADay() {
         let beforeOpener = season.currentWeek <= 1 && season.currentDate <= dateForWeek(1)
         guard beforeOpener || season.currentDate > dateForWeek(season.currentWeek) else { return }
         var world = clubs
@@ -971,7 +1000,7 @@ public final class GameState: Codable {
 
     /// Simulates every unplayed fixture in matchweeks whose date has already passed,
     /// optionally leaving the user's own fixtures for the player to manage.
-    private func simulateDueWeeks(excludingUserMatch: Bool) {
+    func simulateDueWeeks(excludingUserMatch: Bool) {
         // Dates are stored as zero-padded "yyyy-MM-dd", which orders correctly as
         // plain strings. Comparing strings avoids parsing every fixture date on
         // every simulated day (thousands of DateFormatter calls per advance).
@@ -980,6 +1009,9 @@ public final class GameState: Codable {
         let dueIds = season.fixtures.compactMap { fixture -> UUID? in
             guard !fixture.isPlayed, fixture.date <= today else { return nil }
             if let excludedClubId, fixture.involves(clubId: excludedClubId) {
+                return nil
+            }
+            if let sharedOpponentId, fixture.involves(clubId: sharedOpponentId) {
                 return nil
             }
             return fixture.id
@@ -991,6 +1023,7 @@ public final class GameState: Codable {
     /// the engine in parallel on every CPU core; the user's match, a live
     /// match, and a club's second match in the same batch run one at a time.
     func simulateFixtures(ids: [UUID]) {
+        let ids = known == nil ? ids : ids.filter { !takeKnownResult($0) }
         guard !ids.isEmpty else { return }
         let uid = userClubId
         var fixtureIndex: [UUID: Int] = [:]
@@ -1059,7 +1092,13 @@ public final class GameState: Codable {
     public func finishMatchweekAfterUserMatch() {
         // A European tie in midweek is still to be played: leave the week open
         // so the calendar takes the user to it before the round is completed.
+        if duelFriendId != nil { return }
         scheduleUserEuropeanTies()
+        // In a shared world the round is completed for both players at once.
+        if sharedWorldId != nil {
+            try? SaveManager.shared.autoSave(gameState: self)
+            return
+        }
         if let uid = userClubId,
            season.fixtures.contains(where: { $0.matchWeek == season.currentWeek && !$0.isPlayed && $0.involves(clubId: uid) }) {
             // Keep the played fixture active so the full-time report shows it.
@@ -1082,7 +1121,12 @@ public final class GameState: Codable {
     /// match day. The European competition then uses that result.
     /// Idempotent: a tie already scheduled is left alone.
     public func scheduleUserEuropeanTies() {
-        guard gameMode == .manageClub, let uid = userClubId else { return }
+        guard gameMode == .manageClub, let userClubId else { return }
+        scheduleEuropeanTies(for: userClubId)
+        if let sharedOpponentId { scheduleEuropeanTies(for: sharedOpponentId) }
+    }
+
+    private func scheduleEuropeanTies(for uid: UUID) {
         // Europe advances at the end of selected domestic weeks.
         guard isEuropeanWeek(season.currentWeek + 1), !season.isSeasonFinished else { return }
         let nextEuropeanWeek = europeanMatchweek + 1
@@ -1366,10 +1410,14 @@ public final class GameState: Codable {
                 $0.matchweek == week && !$0.isPlayed && playedByUser["\($0.homeClubId)|\($0.awayClubId)"] == nil
                     && $0.homeClubId != userClubId && $0.awayClubId != userClubId
             }
-            let scores = playEuropeanMatches(others, competition: name, week: week)
-            competition.advanceMatchweek(week: week) { home, away in
-                if let score = playedByUser["\(home)|\(away)"] ?? scores["\(home)|\(away)"] { return score }
-                return self.playEuropeanMatch(home: home, away: away, competition: name, week: week)
+            if let played = known?.europe(competition, week: week) {
+                competition = played
+            } else {
+                let scores = playEuropeanMatches(others, competition: name, week: week)
+                competition.advanceMatchweek(week: week) { home, away in
+                    if let score = playedByUser["\(home)|\(away)"] ?? scores["\(home)|\(away)"] { return score }
+                    return self.playEuropeanMatch(home: home, away: away, competition: name, week: week)
+                }
             }
 
             let body = competition.competition.continent.organiser
@@ -1768,7 +1816,7 @@ public final class GameState: Codable {
     private func ownerManagerTransfers() {
         guard gameMode == .createClub, isTransferWindowOpen, !owner.isInAdministration,
               pendingManagerRequest == nil,
-              let buyerIdx = clubs.firstIndex(where: { $0.isUserClub }),
+              let buyerIdx = userClubIndex,
               clubs[buyerIdx].manager != "Interim Manager",
               Double.random(in: 0..<1) < 0.3 else { return }
         let buyer = clubs[buyerIdx]
@@ -1885,7 +1933,7 @@ public final class GameState: Codable {
     @discardableResult
     public func investInClub(_ amount: Int) -> Bool {
         guard gameMode == .createClub, amount > 0, amount <= owner.personalWealth,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let idx = userClubIndex else { return false }
         owner.personalWealth -= amount
         owner.totalInvested += amount
         clubs[idx].finances.balance += amount
@@ -1922,7 +1970,7 @@ public final class GameState: Codable {
     @discardableResult
     public func takeDividend(_ amount: Int) -> Bool {
         guard amount > 0, amount <= maxDividend,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let idx = userClubIndex else { return false }
         clubs[idx].finances.balance -= amount
         owner.personalWealth += amount
         owner.dividendsTaken += amount
@@ -1958,7 +2006,7 @@ public final class GameState: Codable {
     @discardableResult
     public func takeLoan(amount: Int, rate: Double) -> Bool {
         guard gameMode == .createClub, amount > 0, !owner.isInAdministration,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let idx = userClubIndex else { return false }
         let loan = ClubLoan(principal: amount, rate: rate, termWeeks: 104)
         owner.loans.append(loan)
         clubs[idx].finances.balance += amount
@@ -1973,7 +2021,7 @@ public final class GameState: Codable {
     @discardableResult
     public func repayLoan(id: UUID) -> Bool {
         guard let loanIdx = owner.loans.firstIndex(where: { $0.id == id }),
-              let idx = clubs.firstIndex(where: { $0.isUserClub }),
+              let idx = userClubIndex,
               clubs[idx].finances.balance >= owner.loans[loanIdx].remaining else { return false }
         let amount = owner.loans[loanIdx].remaining
         clubs[idx].finances.balance -= amount
@@ -1987,7 +2035,7 @@ public final class GameState: Codable {
     @discardableResult
     public func signNamingRights() -> Bool {
         guard gameMode == .createClub, owner.namingRightsValue == nil,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let idx = userClubIndex else { return false }
         let value = OwnerBusiness.namingRightsValue(capacity: clubs[idx].stadiumCapacity, reputation: clubs[idx].reputation)
         let brand = OwnerBusiness.namingRightsBrands[abs(clubs[idx].name.hashValueStable) % OwnerBusiness.namingRightsBrands.count]
         let oldName = clubs[idx].stadium
@@ -2012,7 +2060,7 @@ public final class GameState: Codable {
     @discardableResult
     public func startStadiumProject() -> Bool {
         guard gameMode == .createClub, owner.stadiumProject == nil, let plan = newStadiumPlan,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }),
+              let idx = userClubIndex,
               clubs[idx].finances.balance >= plan.cost else { return false }
         clubs[idx].finances.balance -= plan.cost
         owner.stadiumProject = StadiumProject(newCapacity: plan.capacity, cost: plan.cost, weeks: 52)
@@ -2027,7 +2075,7 @@ public final class GameState: Codable {
     @discardableResult
     public func approveManagerRequest() -> String {
         guard let request = pendingManagerRequest,
-              let buyerIdx = clubs.firstIndex(where: { $0.isUserClub }),
+              let buyerIdx = userClubIndex,
               let sellerIdx = clubs.firstIndex(where: { $0.id == request.sellerClubId }),
               let player = clubs[sellerIdx].player(withId: request.playerId) else {
             pendingManagerRequest = nil
@@ -2065,7 +2113,7 @@ public final class GameState: Codable {
     private func checkManagerResignation() {
         guard gameMode == .createClub,
               owner.managerSatisfaction <= (owner.managerContract?.personality.resignationThreshold ?? 15),
-              let idx = clubs.firstIndex(where: { $0.isUserClub }),
+              let idx = userClubIndex,
               clubs[idx].manager != "Interim Manager" else { return }
         let outgoing = clubs[idx].manager
         owner.managerContract = nil
@@ -2175,7 +2223,7 @@ public final class GameState: Codable {
     func checkManagerContractExpiry() {
         guard gameMode == .createClub, let contract = owner.managerContract, contract.yearsRemaining <= 0,
               currentMonth == 10,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+              let idx = userClubIndex else { return }
         owner.managerContract = nil
         clubs[idx].manager = "Interim Manager"
         owner.managerRating = 45
@@ -2204,7 +2252,7 @@ public final class GameState: Codable {
     /// Weekly business cycle for an owner: loan repayments, the stadium build,
     /// cash-flow distress and administration, and takeover interest.
     private func runOwnerBusinessWeek() {
-        guard gameMode == .createClub, let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard gameMode == .createClub, let idx = userClubIndex else { return }
 
         // An unanswered request lapses when the window shuts, and the manager
         // takes it as a snub.
@@ -2320,7 +2368,7 @@ public final class GameState: Codable {
     private func reviewManagerPoaching(position: Int, leagueSize: Int) {
         guard gameMode == .createClub, owner.managerRating >= 65,
               position <= max(1, leagueSize / 3),
-              let idx = clubs.firstIndex(where: { $0.isUserClub }),
+              let idx = userClubIndex,
               clubs[idx].manager != "Interim Manager",
               Double.random(in: 0..<1) < 0.3 * (owner.managerContract?.personality.poachingRisk ?? 1) else { return }
         let outgoing = clubs[idx].manager
@@ -2404,7 +2452,7 @@ public final class GameState: Codable {
     /// Derby results matter far beyond three points: the squad's morale, the
     /// board's patience and the fans' mood all swing with them.
     private func applyDerbyAftermath(_ derby: Rivalry, result: MatchResult, userWasHome: Bool) {
-        guard let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = userClubIndex else { return }
         let goalsFor = userWasHome ? result.homeGoals : result.awayGoals
         let goalsAgainst = userWasHome ? result.awayGoals : result.homeGoals
         let opponentId = userWasHome ? result.awayClubId : result.homeClubId
@@ -2627,7 +2675,7 @@ public final class GameState: Codable {
         let week = cup.roundWeeks[cup.currentRoundIndex]
         let date = dateForWeek(week)
         let roundName = cup.currentRoundName
-        var pool = entrants.shuffled()
+        var pool = known?.draw(cup: cup.name, week: week, entrants: entrants) ?? entrants.shuffled()
         let twoLegs = roundName == "Semi-Final" && DomesticCups.hasTwoLeggedSemis(country: cup.country, kind: cup.kind)
         while pool.count >= 2 {
             let home = pool.removeFirst()
@@ -3101,11 +3149,13 @@ public final class GameState: Codable {
         // is run by the appointed manager, so it rotates too.)
         let userManages: (Club) -> Bool = { $0.isUserClub && self.gameMode == .manageClub }
         let assistantRotates = matchSettings.assistantRotatesTiredPlayers
-        if !userManages(homeClub) { homeClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { homeClub.rotateTiredStarters() }
-        if !userManages(awayClub) { awayClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { awayClub.rotateTiredStarters() }
+        // The friend picks their own side for a match between the two players.
+        let friendId = isAgainstFriend(fixture) ? matchFriendId : nil
+        if homeClub.id == friendId {} else if !userManages(homeClub) { homeClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { homeClub.rotateTiredStarters() }
+        if awayClub.id == friendId {} else if !userManages(awayClub) { awayClub.prepareAIMatchday() } else if assistantRotates && !matchSettings.autoSelectMatchdayLineup { awayClub.rotateTiredStarters() }
         // AI managers pick a way of playing for this opponent.
-        if !userManages(homeClub) { MatchEngine.chooseAIStyle(for: homeClub, against: awayClub, isHome: true).apply(to: &homeClub.tactics) }
-        if !userManages(awayClub) { MatchEngine.chooseAIStyle(for: awayClub, against: homeClub, isHome: false).apply(to: &awayClub.tactics) }
+        if !userManages(homeClub), homeClub.id != friendId { MatchEngine.chooseAIStyle(for: homeClub, against: awayClub, isHome: true).apply(to: &homeClub.tactics) }
+        if !userManages(awayClub), awayClub.id != friendId { MatchEngine.chooseAIStyle(for: awayClub, against: homeClub, isHome: false).apply(to: &awayClub.tactics) }
         
         // Snapshot pre-match bans. Players who were already suspended when the
         // fixture kicked off have now served one match of that ban.
@@ -3172,7 +3222,7 @@ public final class GameState: Codable {
     }
 
     func beginEditingMatchdayLineup(for fixture: Fixture) {
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = userClubIndex else { return }
         let preview = matchdayUserClub(for: fixture)
         beginMatchOnlyLineup()
         if let preview { clubs[idx].tactics = preview.tactics }
@@ -3249,7 +3299,7 @@ public final class GameState: Codable {
 
     /// The lineup screen shows who is really on the pitch and on the bench
     /// (after injuries, red cards and changes) during a live match.
-    private func syncUserLineupToPitch() {
+    func syncUserLineupToPitch() {
         guard let session = liveMatch, let uid = session.config.userClubId,
               let userIdx = clubs.firstIndex(where: { $0.id == uid }) else { return }
         let isHome = session.home.id == uid
@@ -3508,6 +3558,8 @@ public final class GameState: Codable {
               let buyerIdx = clubs.firstIndex(where: { $0.id == userClubId }) else {
             return nil
         }
+        // A bid for the other player's man goes through the live talks.
+        if waitsForFriendTurn || userOpponentOwns(playerId) { return nil }
 
         // Resolve the target player and their current club (nil = free agent).
         var sellerIdx: Int? = nil
@@ -3690,7 +3742,7 @@ public final class GameState: Codable {
     @discardableResult
     public func renewContract(playerId: UUID, wage: Int, years: Int, signingBonus: Int = 0,
                               bonuses: [ContractBonus] = [], relegationCut: Bool = false) -> ContractRenewalResult {
-        guard let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else {
+        guard let clubIdx = userClubIndex else {
             return ContractRenewalResult(accepted: false, message: "You do not currently control a club.")
         }
         guard let playerIdx = clubs[clubIdx].players.firstIndex(where: { $0.id == playerId }),
@@ -3804,8 +3856,11 @@ public final class GameState: Codable {
             return
         }
 
+        closeFriendTalksWithWindow()
         for idx in pendingTransferOffers.indices {
             guard pendingTransferOffers[idx].isLive else { continue }
+            // Two people settle these themselves, however long they take.
+            if isFriendOffer(pendingTransferOffers[idx]) { continue }
 
             // AI bids for the user's players wait on the user. Give them a
             // deadline so an ignored bid does not stay actionable forever.
@@ -3892,7 +3947,7 @@ public final class GameState: Codable {
         guard let uid = userClubId else { return }
         for idx in pendingTransferOffers.indices
             where pendingTransferOffers[idx].isLive && !pendingTransferOffers[idx].isIncoming
-                && pendingTransferOffers[idx].status == .pending {
+                && pendingTransferOffers[idx].status == .pending && !isFriendOffer(pendingTransferOffers[idx]) {
             pendingTransferOffers[idx].weeksUntilResponse = 0
             resolveOffer(at: idx, userClubId: uid, allowThinking: false)
         }
@@ -4143,6 +4198,8 @@ public final class GameState: Codable {
     public func acceptCounter(offerId: UUID) -> Bool {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return false }
         var offer = pendingTransferOffers[idx]
+        if isFriendOffer(offer) { return acceptFriendCounter(offerId: offerId) }
+        if waitsForFriendTurn { return false }
         guard offer.isLive, !offer.isIncoming, let counter = offer.counterFee,
               let player = player(withId: offer.playerId)?.player,
               let buyerIdx = clubs.firstIndex(where: { $0.id == userClubId }) else { return false }
@@ -4173,6 +4230,7 @@ public final class GameState: Codable {
     public func withdrawOffer(offerId: UUID) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }),
               pendingTransferOffers[idx].isLive else { return }
+        if isFriendOffer(pendingTransferOffers[idx]) { return endFriendTalks(offerId: offerId) }
         pendingTransferOffers[idx].status = .withdrawn
         pendingTransferOffers[idx].weeksUntilResponse = 0
         markOfferMailRead(offerId: offerId)
@@ -4187,7 +4245,8 @@ public final class GameState: Codable {
     /// The user raises their bid on an outgoing offer (renegotiation from the inbox).
     public func bumpOffer(offerId: UUID, newFee: Int, newWage: Int? = nil) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }),
-              pendingTransferOffers[idx].isLive, !pendingTransferOffers[idx].isIncoming else { return }
+              pendingTransferOffers[idx].isLive, !pendingTransferOffers[idx].isIncoming,
+              !isFriendOffer(pendingTransferOffers[idx]), !waitsForFriendTurn else { return }
         var offer = pendingTransferOffers[idx]
         // Meeting a player's stated wage demand settles personal terms on the
         // spot (it used to wait a week and could still fall through).
@@ -4225,6 +4284,8 @@ public final class GameState: Codable {
     public func acceptIncomingOffer(offerId: UUID) {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return }
         var offer = pendingTransferOffers[idx]
+        if isFriendOffer(offer) { return acceptFriendBid(offerId: offerId) }
+        if waitsForFriendTurn { return }
         guard offer.isIncoming, offer.isLive,
               let (player, _) = player(withId: offer.playerId),
               let sellerIdx = clubs.firstIndex(where: { $0.id == userClubId }),
@@ -4299,6 +4360,7 @@ public final class GameState: Codable {
         guard let idx = pendingTransferOffers.firstIndex(where: { $0.id == offerId }) else { return }
         var offer = pendingTransferOffers[idx]
         guard offer.isIncoming, offer.isLive else { return }
+        if isFriendOffer(offer) { return endFriendTalks(offerId: offerId) }
         offer.status = .rejected
         offer.weeksUntilResponse = 0
         pendingTransferOffers[idx] = offer
@@ -4335,7 +4397,7 @@ public final class GameState: Codable {
     /// AI clubs occasionally bid for members of the user's squad, generating an
     /// actionable inbox message the user must accept or reject.
     public func processAIIncomingBids() {
-        guard let userIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let userIdx = userClubIndex else { return }
         let userClub = clubs[userIdx]
         guard userClub.players.count > 18 else { return }
 
@@ -4611,7 +4673,7 @@ public final class GameState: Codable {
         ownerManagerTransfers()
         // AI clubs look to fill vacancies or offload surplus players
         for clubIdx in 0..<clubs.count {
-            if clubs[clubIdx].isUserClub { continue }
+            if isPlayerManaged(clubs[clubIdx]) { continue }
             
             // AI dips into free agency when its squad is genuinely thin. With
             // hundreds of AI clubs, signing every week whenever a squad was
@@ -4678,7 +4740,7 @@ public final class GameState: Codable {
             let scouted = Set(eliteClubs + Array(clubs.indices.shuffled().prefix(80)))
             for idx in scouted {
                 let club = clubs[idx]
-                if club.isUserClub || club.players.count >= 28 { continue }
+                if isPlayerManaged(club) || club.players.count >= 28 { continue }
                 let starters = club.startingXIPlayers.filter { $0.primaryPosition.category == category }
                 guard let weakest = starters.min(by: { $0.overall < $1.overall }),
                       agent.overall >= weakest.overall + 2 else { continue }
@@ -4741,7 +4803,7 @@ public final class GameState: Codable {
         guard isTransferWindowOpen else { return }
         let summer = currentMonth != 1
         let userManages = gameMode == .manageClub
-        let eligible = clubs.indices.filter { !(clubs[$0].isUserClub) && clubs[$0].finances.transferBudget > 250_000 }
+        let eligible = clubs.indices.filter { !isPlayerManaged(clubs[$0]) && clubs[$0].finances.transferBudget > 250_000 }
         guard !eligible.isEmpty else { return }
         let attempts = max(1, clubs.count / (summer ? 12 : 24))
         // The biggest clubs are always on every scout's list.
@@ -4764,7 +4826,7 @@ public final class GameState: Codable {
             if buyer.reputation >= 70 { scouted += eliteClubs.shuffled().prefix(15) }
             for sellerIdx in Set(scouted) where sellerIdx != buyerIdx {
                 let seller = clubs[sellerIdx]
-                if seller.isUserClub && userManages { continue }
+                if isPlayerManaged(seller) && userManages { continue }
                 guard seller.players.count > 19 else { continue }
                 if seller.leagueTier.country != buyer.leagueTier.country && Double.random(in: 0..<1) < 0.5 { continue }
                 let sellerXI = Set(seller.tactics.startingXI)
@@ -5009,7 +5071,7 @@ public final class GameState: Codable {
     public func approveOwnerInvestment(_ investment: OwnerInvestment) -> Bool {
         guard gameMode == .createClub,
               owner.legacyPoints >= investment.cost,
-              let index = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let index = userClubIndex else { return false }
 
         owner.legacyPoints -= investment.cost
         switch investment {
@@ -5039,7 +5101,7 @@ public final class GameState: Codable {
     public func runTrainingSession(_ focus: TrainingFocus) -> Bool {
         guard gameMode != .createClub,
               lastTrainingWeek != season.currentWeek,
-              let clubIndex = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let clubIndex = userClubIndex else { return false }
 
         for playerIndex in clubs[clubIndex].players.indices where clubs[clubIndex].players[playerIndex].injury == nil {
             switch focus {
@@ -5083,7 +5145,7 @@ public final class GameState: Codable {
     public func applyTeamTalkIfNeeded() {
         guard let style = teamTalk,
               teamTalkAppliedWeek != season.currentWeek,
-              let clubIndex = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+              let clubIndex = userClubIndex else { return }
         for playerIndex in clubs[clubIndex].players.indices where clubs[clubIndex].players[playerIndex].injury == nil {
             switch style {
             case .calm, .rally, .protect:
@@ -5132,7 +5194,7 @@ public final class GameState: Codable {
     /// run. Called once a matchweek has been completed.
     private func evaluateManagerJobSecurity() {
         guard gameMode == .manageClub,
-              let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+              let clubIdx = userClubIndex else { return }
         // The board watch the table as well as results: a side well below
         // its target loses their patience week by week, one above it earns
         // some. (Before, only a long winless run with confidence near zero
@@ -5154,7 +5216,7 @@ public final class GameState: Codable {
         }
         let collapsed = jobSecurity.boardConfidence <= 12
         let poorRun = jobSecurity.gamesWithoutWin >= 4 || belowTarget >= 6
-        guard round >= 8, collapsed, poorRun else { return }
+        guard round >= 8, collapsed, poorRun, sharedWorldId == nil else { return }
         let sackedFrom = clubs[clubIdx]
         abandonLiveTransferTalks()
         clubs[clubIdx].isUserClub = false
@@ -5177,7 +5239,7 @@ public final class GameState: Codable {
     /// and say so. Rotation and squad size become real decisions.
     private func reviewPlayingTime() {
         guard gameMode == .manageClub,
-              let clubIdx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+              let clubIdx = userClubIndex else { return }
         let parts = season.currentDate.split(separator: "-")
         guard parts.count == 3, parts[1] == "01", let day = Int(parts[2]), day <= 7 else { return }
         let club = clubs[clubIdx]
@@ -5298,7 +5360,7 @@ public final class GameState: Codable {
     /// so the owner cannot manufacture funds by changing a percentage.
     @discardableResult
     public func setOwnerBudgetAllocation(transferPercent: Int) -> Bool {
-        guard gameMode == .createClub, let index = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+        guard gameMode == .createClub, let index = userClubIndex else { return false }
         let transfer = max(0, min(100, transferPercent))
         owner.budgetAllocation = BudgetAllocation(transferBudgetPercent: transfer, wageBudgetPercent: 100 - transfer)
         // Re-split the existing annualised football budget rather than only ever
@@ -5319,7 +5381,7 @@ public final class GameState: Codable {
     public func signSponsorshipDeal(_ tier: SponsorshipTier) -> Bool {
         guard gameMode == .createClub,
               owner.sponsorshipDeals.count < 3,
-              let index = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let index = userClubIndex else { return false }
         let reputationFactor = 0.55 + Double(clubs[index].reputation) / 200.0
         let annualValue = Int(Double(tier.baseIncome) * reputationFactor)
         let names = ["Northstar", "Civic", "Vertex", "Harbour", "Summit"]
@@ -5337,7 +5399,7 @@ public final class GameState: Codable {
 
     public func appointManager(_ candidate: ManagerCandidate, years: Int = 2) -> Bool {
         guard gameMode == .createClub,
-              let index = clubs.firstIndex(where: { $0.isUserClub }),
+              let index = userClubIndex,
               clubs[index].finances.balance >= candidate.compensation else { return false }
         clubs[index].finances.balance -= candidate.compensation
         clubs[index].finances.wageBudget = max(clubs[index].finances.wageBudget, candidate.wage + 2_000)
@@ -5354,7 +5416,7 @@ public final class GameState: Codable {
 
     public func dismissManager() -> Bool {
         guard gameMode == .createClub,
-              let index = clubs.firstIndex(where: { $0.isUserClub }),
+              let index = userClubIndex,
               clubs[index].manager != "Interim Manager" else { return false }
         let outgoing = clubs[index].manager
         // Severance: half the wages left on his contract.
@@ -5417,7 +5479,7 @@ public final class GameState: Codable {
     /// Swaps a bench player into the starting XI (and the outgoing starter to the bench).
     /// Used by the squad screen's tap-to-select substitution flow.
     public func swapIntoStartingXI(playerId: UUID, replacing starterId: UUID) {
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = userClubIndex else { return }
         var club = clubs[idx]
 
         guard let starterIdx = club.tactics.startingXI.firstIndex(of: starterId),
@@ -5495,6 +5557,7 @@ public final class GameState: Codable {
             currentDate: preseasonDate
         )
         schedulePreseasonFriendlies(starting: startYearInt)
+        if let sharedOpponentId { schedulePreseason(year: startYearInt, for: sharedOpponentId) }
         activeMatchFixtureId = nil
         isMatchInProgress = false
         seedDomesticCups()
@@ -5672,7 +5735,7 @@ public final class GameState: Codable {
                 }
             }
             owner.sponsorshipDeals = activeDeals
-            if let index = clubs.firstIndex(where: { $0.isUserClub }), expiredValue > 0 {
+            if let index = userClubIndex, expiredValue > 0 {
                 clubs[index].finances.sponsorshipIncome = max(0, clubs[index].finances.sponsorshipIncome - expiredValue)
             }
             if !expiredNames.isEmpty {
@@ -5690,7 +5753,7 @@ public final class GameState: Codable {
         settleAIClubFinances()
 
         // Season tickets for the new season go on sale at the user's club.
-        if let u = clubs.firstIndex(where: { $0.isUserClub }) {
+        if let u = userClubIndex {
             let money = clubs[u].finances.sellSeasonTickets()
             seasonLedger?.matchday += money
             let f = clubs[u].finances
@@ -6857,9 +6920,9 @@ public final class GameState: Codable {
     /// Clears any club association, leaving the user unemployed but with a
     /// manager profile intact.
     public func goUnemployed() {
-        guard gameMode == .manageClub else { return }
+        guard gameMode == .manageClub, sharedWorldId == nil else { return }
         abandonLiveTransferTalks()
-        if let previousIdx = clubs.firstIndex(where: { $0.isUserClub }) {
+        if let previousIdx = userClubIndex {
             clubs[previousIdx].manager = "Caretaker Manager"
         }
         userClubId = nil
@@ -6902,6 +6965,8 @@ public final class GameState: Codable {
     /// of the manager's own standing; unemployed users see more low-reputation
     /// openings, successful managers attract bigger clubs.
     public func generateJobOffers(maxCount: Int = 4, excludeUserClub: Bool = true) {
+        // Two people share this world as the managers of these two clubs.
+        if sharedWorldId != nil { return }
         guard gameMode == .manageClub, clubs.count > 2 else { return }
         let requestedCount = max(1, maxCount)
 
@@ -6986,6 +7051,8 @@ public final class GameState: Codable {
     /// reputation is high enough. An international post can be held alongside
     /// a club job, or on its own.
     func generateNationalTeamOffers() {
+        // Two people share this world as the managers of these two clubs.
+        if sharedWorldId != nil { return }
         guard Self.internationalFootballEnabled else { return }
         guard gameMode == .manageClub, managedNationalTeamId == nil, !nationalTeams.isEmpty else { return }
         // Not every search: federations change managers rarely.
@@ -7044,7 +7111,7 @@ public final class GameState: Codable {
         }
 
         abandonLiveTransferTalks()
-        if let previousIdx = clubs.firstIndex(where: { $0.isUserClub }), previousIdx != idx {
+        if let previousIdx = userClubIndex, previousIdx != idx {
             clubs[previousIdx].manager = "Caretaker Manager"
         }
         for otherIdx in 0..<clubs.count {
@@ -7392,7 +7459,7 @@ public final class GameState: Codable {
             )
         } else if position > target.position + 4 {
             jobSecurity.boardConfidence = max(0, jobSecurity.boardConfidence - 20)
-            if jobSecurity.boardConfidence < 30 {
+            if jobSecurity.boardConfidence < 30, sharedWorldId == nil {
                 let sackedFrom = clubs[clubIdx]
                 abandonLiveTransferTalks()
                 clubs[clubIdx].isUserClub = false
@@ -7488,6 +7555,10 @@ public final class GameState: Codable {
         case preferredLineup
         case lastFinanceSnapshot
         case lastInternationalReport
+        case sharedWorldId
+        case sharedWorldOpponentClubId
+        case sharedWorldTurn
+        case sharedWorldHoldsTurn
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -7558,6 +7629,10 @@ public final class GameState: Codable {
         try container.encode(preferredLineup, forKey: .preferredLineup)
         try container.encodeIfPresent(lastFinanceSnapshot, forKey: .lastFinanceSnapshot)
         try container.encodeIfPresent(lastInternationalReport, forKey: .lastInternationalReport)
+        try container.encodeIfPresent(sharedWorldId, forKey: .sharedWorldId)
+        try container.encodeIfPresent(sharedWorldOpponentClubId, forKey: .sharedWorldOpponentClubId)
+        try container.encode(sharedWorldTurn, forKey: .sharedWorldTurn)
+        try container.encode(sharedWorldHoldsTurn, forKey: .sharedWorldHoldsTurn)
     }
     
     public required init(from decoder: Decoder) throws {
@@ -7633,6 +7708,10 @@ public final class GameState: Codable {
         self.preferredLineup = try container.decodeIfPresent([UUID].self, forKey: .preferredLineup) ?? []
         self.lastFinanceSnapshot = try? container.decodeIfPresent(FinanceLedger.self, forKey: .lastFinanceSnapshot)
         self.lastInternationalReport = try container.decodeIfPresent(InternationalReport.self, forKey: .lastInternationalReport)
+        self.sharedWorldId = try container.decodeIfPresent(String.self, forKey: .sharedWorldId)
+        self.sharedWorldOpponentClubId = try container.decodeIfPresent(UUID.self, forKey: .sharedWorldOpponentClubId)
+        self.sharedWorldTurn = try container.decodeIfPresent(Int.self, forKey: .sharedWorldTurn) ?? 0
+        self.sharedWorldHoldsTurn = try container.decodeIfPresent(Bool.self, forKey: .sharedWorldHoldsTurn) ?? false
         // Saves written before this flag existed: any save with a user club, or
         // a manager career (possibly between jobs), is a real career.
         // (Re-decoded into locals: reading `self` properties is not allowed until
