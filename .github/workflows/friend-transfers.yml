@@ -21,7 +21,11 @@ permissions:
 jobs:
   check:
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [testFriendBidIsAnsweredByThePlayer, testTwoPlayersShareAWorld, testTwoPlayersMeetInA1v1]
     steps:
       - uses: actions/checkout@v4
       - name: Test in the simulator
@@ -34,7 +38,7 @@ jobs:
           set -o pipefail
           xcodebuild test -project Touchline.xcodeproj -scheme Touchline -destination "id=$ID,arch=arm64" \
             -parallel-testing-enabled NO \
-            -only-testing:TouchlineUITests/FriendTransferTests CODE_SIGNING_ALLOWED=NO \
+            -only-testing:TouchlineUITests/FriendTransferTests/${{ matrix.part }} CODE_SIGNING_ALLOWED=NO \
             | grep -E "error:|Test Case|FRIEND|Fatal|\*\*|failed"
       - name: Show what the app did
         if: always()
@@ -53,6 +57,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: friend-shots
+          name: friend-shots-${{ matrix.part }}
           path: /tmp/touchline-shots
           retention-days: 7

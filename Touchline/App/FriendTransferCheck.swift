@@ -4,7 +4,10 @@ import Foundation
 /// each move across the way the server does. Runs only with -uitest-friend.
 extension UITestHarness {
 
-    static var checksFriends: Bool { ProcessInfo.processInfo.arguments.contains("-uitest-friend") }
+    /// One part per launch, so the parts can run side by side.
+    private static let parts = ["-uitest-friend", "-uitest-together", "-uitest-duel"]
+    private static var part: String? { ProcessInfo.processInfo.arguments.first(where: parts.contains) }
+    static var checksFriends: Bool { part != nil }
 
     private static func step(_ name: String) { NSLog("FRIEND CHECK: %@", name) }
 
@@ -15,6 +18,8 @@ extension UITestHarness {
     static func makeFriendState() async -> GameState {
         // Lets the splash draw first.
         try? await Task.sleep(for: .milliseconds(500))
+        if part == "-uitest-together" { await checkTogether(); return passed() }
+        if part == "-uitest-duel" { await checkDuel(); return passed() }
         step("building the world")
         let buyer = await Task.detached(priority: .userInitiated) { GameState.makeFreshWorld() }.value
         let sides = buyer.clubs.filter { $0.leagueTier == .eng1 }.sorted { $0.reputation > $1.reputation }
@@ -99,7 +104,6 @@ extension UITestHarness {
         expect(seller.negotiateTransferFee(playerId: star.id, fee: 1).kind == .rejected, "a bid went in while the friend was away")
         seller.sharedWorldHoldsTurn = true
 
-        await checkTogether(mine: mine, theirs: theirs)
         NSLog("FRIEND CHECK PASSED")
 
         // Left on screen: a live bid, as the seller sees it.
@@ -167,7 +171,21 @@ extension UITestHarness {
 extension UITestHarness {
 
     @MainActor
-    private static func checkTogether(mine: UUID, theirs: UUID) async {
+    private static func passed() -> GameState {
+        NSLog("FRIEND CHECK PASSED")
+        let state = GameState.makeFreshWorld()
+        state.savesDisabled = true
+        state.sharedWorldId = "friend-check"
+        let world = WorldCoordinator(room: RoomManager(), gameState: state)
+        state.worldCoordinator = world
+        // With an offer's id it stays on screen.
+        world.notice = FriendNotice(offerId: UUID(), text: "CHECK PASSED")
+        state.currentScreen = .settings
+        return state
+    }
+
+    @MainActor
+    private static func checkTogether() async {
         step("two players in one world")
         let start = await Task.detached(priority: .userInitiated) { GameState.makeFreshWorld() }.value
         // Fresh worlds have new ids, so the clubs are found by standing again.
@@ -246,8 +264,6 @@ extension UITestHarness {
         await playLinked(host, guest, derby.id)
         await settle(host, guest)
 
-        step("a 1v1")
-        await checkDuel()
         a.stop()
         b.stop()
     }
@@ -287,7 +303,8 @@ extension UITestHarness {
 
     @MainActor
     private static func checkDuel() async {
-        let host = GameState.makeFreshWorld(), guest = GameState.makeFreshWorld()
+        step("a 1v1")
+        let host = GameState.makeFreshWorld(), guest = host.makeSnapshot()
         for game in [host, guest] { game.savesDisabled = true; game.duelFriendId = UUID() }
         let rooms = RoomManager.localPair()
         let a = MatchCoordinator(room: rooms.host, gameState: host)
