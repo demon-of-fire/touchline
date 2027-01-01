@@ -167,7 +167,7 @@ extension GameState {
 
     @discardableResult
     public func honour(_ legend: LegendRecord, with kind: ClubTribute.Kind) -> String {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return "" }
+        guard let c = userClubIndex else { return "" }
         guard canHonour(legend, with: kind) else {
             return kind == .statue ? "The club cannot pay for a statue now." : "All four stands already carry a name."
         }
@@ -179,7 +179,7 @@ extension GameState {
     }
 
     func payTributeIncome() {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         let income = clubTributes.reduce(0) { $0 + weeklyTributeIncome($1.kind) }
         guard income > 0 else { return }
         clubs[c].finances.balance += income

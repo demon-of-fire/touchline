@@ -60,7 +60,7 @@ extension GameState {
 
     // MARK: - Saved tactics
 
-    private var planClubIndex: Int? { clubs.firstIndex(where: { $0.isUserClub }) }
+    private var planClubIndex: Int? { userClubIndex }
 
     /// Saves the tactics in use now into a slot, replacing what was there.
     public func saveTacticSlot(_ index: Int, name: String) {

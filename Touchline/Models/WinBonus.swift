@@ -30,7 +30,7 @@ extension GameState {
     public func answerWinBonus(percent: Int) -> String {
         pendingWinBonusRequest = false
         winBonusPercent = percent
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return "" }
+        guard let idx = userClubIndex else { return "" }
         if percent == 0 {
             for p in clubs[idx].players.indices where Double.random(in: 0..<1) < 0.35 {
                 clubs[idx].players[p].morale = clubs[idx].players[p].morale.lowered

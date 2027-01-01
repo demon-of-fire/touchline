@@ -1132,7 +1132,7 @@ public struct TacticsView: View {
     private func updateTactics(_ mutate: (inout Tactics) -> Void) {
         // Update in place: removing and re-appending the club reordered the
         // whole world's club list on every tactical tweak.
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         var tactics = gameState.clubs[idx].tactics
         mutate(&tactics)
         gameState.clubs[idx].tactics = tactics
@@ -1255,11 +1255,7 @@ public struct TacticsView: View {
             GFSectionHeader(title: "Team Instructions", icon: "slider.horizontal.3")
             cycler("Formation", value: club.tactics.formation.rawValue, options: FormationPreset.allCases,
                    current: club.tactics.formation) { preset in
-                guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
-                gameState.clubs[idx].tactics.formation = preset
-                // Same players, rearranged for the new shape (no one is
-                // dropped). During a live match the bench stays as named.
-                gameState.clubs[idx].fitLineupToFormation(repair: gameState.liveMatch == nil)
+                gameState.setFormation(preset)
             }
             cycler("Mentality", value: club.tactics.mentality.displayName, options: Mentality.allCases,
                    current: club.tactics.mentality) { m in updateTactics { $0.mentality = m } }
@@ -1348,7 +1344,7 @@ public struct TacticsView: View {
 
     /// "CAPTAIN ⓘ  [CAM  B. FERNANDES  93]  CHANGE".
     private func choose(_ id: UUID?, for role: WritableKeyPath<Tactics, UUID?>) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].tactics[keyPath: role] = id
         // A captain picked by hand is the captain; nobody is standing in for him.
         if role == \.captain { gameState.clubs[idx].tactics.regularCaptain = nil }
@@ -4792,12 +4788,12 @@ public struct FinancesView: View {
     }
 
     private func setTicketPricing(_ value: Double) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].finances.ticketPricing = max(0.6, min(1.6, value))
     }
 
     private func setSeasonTicketPricing(_ value: Double) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         gameState.clubs[idx].finances.seasonTicketPricing = max(0.6, min(1.6, value))
     }
 
@@ -6048,7 +6044,7 @@ public struct YouthAcademyView: View {
     }
 
     private func promote(_ prospect: Player) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if let promoted = gameState.clubs[clubIdx].promoteProspect(withId: prospect.id) {
             gameState.addNews(
                 headline: "\(promoted.fullName) Promoted to First Team",
@@ -6065,7 +6061,7 @@ public struct YouthAcademyView: View {
     }
 
     private func release(_ prospect: Player) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].releaseProspect(withId: prospect.id) != nil {
             outcomeMessage = "\(prospect.fullName) has been released from the academy."
         }
@@ -6074,7 +6070,7 @@ public struct YouthAcademyView: View {
     }
 
     private func hireScout() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if let scout = gameState.clubs[clubIdx].hireScout(quality: 4) {
             outcomeMessage = "\(scout.name) has joined as a scout. Academy intakes will improve."
             gameState.addNews(
@@ -6091,7 +6087,7 @@ public struct YouthAcademyView: View {
     }
 
     private func releaseScout(_ scout: StaffMember) {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].releaseStaff(withId: scout.id) {
             outcomeMessage = "\(scout.name) has left the club."
         }
@@ -6100,7 +6096,7 @@ public struct YouthAcademyView: View {
     }
 
     private func upgradeAcademy() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].upgradeYouthAcademy() {
             outcomeMessage = "The youth academy is now Level \(gameState.clubs[clubIdx].youthAcademyLevel)."
         } else {
@@ -6111,7 +6107,7 @@ public struct YouthAcademyView: View {
     }
 
     private func upgradeTraining() {
-        guard let clubIdx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let clubIdx = gameState.userClubIndex else { return }
         if gameState.clubs[clubIdx].upgradeTrainingGround() {
             outcomeMessage = "The training ground is now Level \(gameState.clubs[clubIdx].trainingFacilityLevel)."
         } else {

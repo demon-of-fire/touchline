@@ -277,7 +277,7 @@ extension GameState {
 
     /// Shows him to the fans: his number, and the shirts sold on the day.
     public func unveil(playerId: UUID, number: Int?) {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let c = userClubIndex,
               let p = clubs[c].players.firstIndex(where: { $0.id == playerId }) else { return }
         if let number, !clubs[c].players.contains(where: { $0.squadNumber == number && $0.id != playerId }) {
             clubs[c].players[p].squadNumber = number

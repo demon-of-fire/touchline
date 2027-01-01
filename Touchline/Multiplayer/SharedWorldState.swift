@@ -19,6 +19,7 @@ extension GameState {
         let screen = currentScreen
         liveMatch = nil
         replaceContents(with: world)
+        repairUserClubMark()
         currentScreen = screen
         sharedWorldId = id
         sharedWorldOpponentClubId = world.sharedWorldOpponentClubId

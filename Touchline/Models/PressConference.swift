@@ -610,7 +610,7 @@ extension GameState {
             answeredPressFixtureIds.append(fixtureId)
             if answeredPressFixtureIds.count > 12 { answeredPressFixtureIds.removeFirst(answeredPressFixtureIds.count - 12) }
         }
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let idx = userClubIndex,
               let fixture = season.fixtures.first(where: { $0.id == fixtureId }),
               let result = fixture.result else { return answer.reaction }
         let starters = Set(result.playerRatings.keys)

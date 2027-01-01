@@ -816,7 +816,7 @@ struct StaffMarketView: View {
                             titleVisibility: .visible) {
             if let person = choice {
                 Button("Hire for \(Player.formatCurrency(person.fee))") {
-                    guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+                    guard let idx = gameState.userClubIndex else { return }
                     message = gameState.clubs[idx].hire(person)
                     try? SaveManager.shared.autoSave(gameState: gameState)
                 }
@@ -1226,7 +1226,7 @@ struct OwnerFacilityView: View {
     }
 
     private func upgrade() {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         let ok: Bool
         switch area {
         case .training: ok = gameState.clubs[idx].upgradeTrainingGround()

@@ -54,6 +54,7 @@ struct TouchlineApp: App {
             savedState.isMatchInProgress = false
             savedState.compactArchivedResults()
             savedState.seedRivalriesIfNeeded()
+            savedState.repairUserClubMark()
             savedState.repairRoleRatings()
             savedState.seedClubGames()
             savedState.ensureGoalkeepersEverywhere()

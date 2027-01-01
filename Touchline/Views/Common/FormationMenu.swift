@@ -8,12 +8,7 @@ struct FormationMenu: View {
         let current = gameState.userClub?.tactics.formation ?? .f442
         Menu {
             ForEach(FormationPreset.allCases) { formation in
-                Button(formation.rawValue) {
-                    guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
-                    gameState.clubs[idx].tactics.formation = formation
-                    // Your eleven, rearranged for the new shape.
-                    gameState.clubs[idx].fitLineupToFormation(repair: gameState.liveMatch == nil)
-                }
+                Button(formation.rawValue) { gameState.setFormation(formation) }
             }
         } label: {
             HStack(spacing: 4) {

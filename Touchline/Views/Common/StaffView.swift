@@ -68,7 +68,7 @@ struct StaffView: View {
                             isPresented: Binding(get: { releasing != nil }, set: { if !$0 { releasing = nil } }),
                             titleVisibility: .visible) {
             Button("Release", role: .destructive) {
-                if let member = releasing, let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) {
+                if let member = releasing, let idx = gameState.userClubIndex {
                     gameState.clubs[idx].releaseStaff(withId: member.id)
                     message = "\(member.name) has left the club."
                     try? SaveManager.shared.autoSave(gameState: gameState)
@@ -131,7 +131,7 @@ struct StaffView: View {
     }
 
     private func hire(_ role: StaffRole, stars: Int) {
-        guard let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = gameState.userClubIndex else { return }
         if let staffer = gameState.clubs[idx].hireStaff(role: role, quality: stars) {
             message = "\(staffer.name) joins as \(role.displayName)."
             try? SaveManager.shared.autoSave(gameState: gameState)

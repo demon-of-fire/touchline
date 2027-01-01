@@ -75,7 +75,7 @@ extension GameState {
 
     /// Sends the club's best scout. Returns why he cannot go, or nil once he has left.
     public func sendScout(to country: LeagueCountry, category: PositionCategory?) -> String? {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return "You do not manage a club." }
+        guard let c = userClubIndex else { return "You do not manage a club." }
         guard let scout = clubs[c].bestScout else { return "You have no scout. Hire one under Youth Academy." }
         guard extras.scoutTrips.isEmpty else { return "\(scout.name) is already away." }
         guard clubs[c].finances.balance >= scoutingTripCost else { return "The club cannot afford the trip." }

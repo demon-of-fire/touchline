@@ -13,7 +13,7 @@ extension GameState {
 
     /// Sets the user's stance on selling one of their players.
     public func setTransferStatus(playerId: UUID, to status: TransferStatus) {
-        guard let clubIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let clubIdx = userClubIndex,
               let pIdx = clubs[clubIdx].players.firstIndex(where: { $0.id == playerId }),
               !clubs[clubIdx].players[pIdx].isOnLoan else { return }
         clubs[clubIdx].players[pIdx].transferStatus = status == .available ? nil : status
@@ -31,7 +31,7 @@ extension GameState {
     /// Returns a message describing what happened.
     @discardableResult
     public func releasePlayer(playerId: UUID) -> String {
-        guard let clubIdx = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let clubIdx = userClubIndex,
               let player = clubs[clubIdx].player(withId: playerId) else {
             return "That player is not at your club."
         }
@@ -77,7 +77,21 @@ public enum LineupSlot: Equatable {
 
 extension GameState {
 
-    private var userClubIndex: Int? { clubs.firstIndex(where: { $0.isUserClub }) }
+    /// The club on screen, by id: a save can have the "yours" mark on another.
+    var userClubIndex: Int? {
+        guard let id = userClubId else { return nil }
+        return clubs.firstIndex { $0.id == id }
+    }
+
+    /// Early multiplayer builds could save a career with the mark on a club
+    /// other than the one being managed. Lineup and formation changes then
+    /// went to that club and seemed to do nothing.
+    func repairUserClubMark() {
+        guard let id = userClubId, clubs.contains(where: { $0.id == id }) else { return }
+        for idx in clubs.indices where clubs[idx].isUserClub != (clubs[idx].id == id) {
+            clubs[idx].isUserClub = clubs[idx].id == id
+        }
+    }
 
     public func lineupSlot(of playerId: UUID) -> LineupSlot? {
         guard let idx = userClubIndex, clubs[idx].player(withId: playerId) != nil else { return nil }
@@ -236,6 +250,28 @@ extension GameState {
     public func autoPickUserLineup() {
         guard let idx = userClubIndex, liveMatch == nil else { return }
         clubs[idx].autoPickStartingXI()
+        rememberPreferredLineup()
+    }
+
+    /// Changes the shape and keeps the same eleven, rearranged to fit it.
+    /// On match day and during a match it is for that match only. Anywhere
+    /// else it is the usual shape, also when a one-off lineup is waiting
+    /// for the next match.
+    func setFormation(_ formation: FormationPreset) {
+        guard let idx = userClubIndex else { return }
+        clubs[idx].tactics.formation = formation
+        // During a live match the bench stays as named.
+        clubs[idx].fitLineupToFormation(repair: liveMatch == nil)
+        guard liveMatch == nil, currentScreen != .matchDay else { return }
+        if let backup = matchOnlyLineupBackup {
+            var usual = clubs[idx]
+            usual.tactics = backup
+            usual.tactics.formation = formation
+            usual.fitLineupToFormation()
+            matchOnlyLineupBackup = usual.tactics
+        }
+        // The remembered eleven is in the old shape's order. Left as it was,
+        // it put players back in their old places a day later.
         rememberPreferredLineup()
     }
 

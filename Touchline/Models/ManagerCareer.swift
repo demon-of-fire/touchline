@@ -177,7 +177,7 @@ extension GameState {
             manager.reputation = min(100, manager.reputation + 1)
             jobSecurity.boardConfidence = min(100, jobSecurity.boardConfidence + 3)
         }
-        if minePlayer, let c = clubs.firstIndex(where: { $0.isUserClub }) { cheer(star.player.id, c) }
+        if minePlayer, let c = userClubIndex { cheer(star.player.id, c) }
 
         let headline = mine ? "You Are Manager of the Month!"
             : minePlayer ? "\(star.player.fullName) Is Player of the Month!"
@@ -205,7 +205,7 @@ extension GameState {
     public func startCourse(_ attribute: CoachingAttribute) -> String? {
         guard let badge = nextBadge else { return "You have every badge." }
         guard extras.course == nil else { return "You are already on a course." }
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return "You need a club to pay for the course." }
+        guard let c = userClubIndex else { return "You need a club to pay for the course." }
         guard clubs[c].finances.balance >= nextBadgeCost else { return "The club cannot afford the course." }
         clubs[c].finances.balance -= nextBadgeCost
         extras.course = CoachingCourse(attribute: attribute, weeksLeft: badge.weeks)

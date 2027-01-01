@@ -148,7 +148,7 @@ extension GameState {
     /// The owner's club in the clubs array.
     var ownerClubIndex: Int? {
         guard gameMode == .createClub else { return nil }
-        return clubs.firstIndex(where: { $0.isUserClub })
+        return userClubIndex
     }
 
     /// The slot just processed was a Wednesday. Weekly money (and weekly

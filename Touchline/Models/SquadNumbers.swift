@@ -42,7 +42,7 @@ extension GameState {
     /// Gives a number to anyone without one, and sorts out two players with
     /// the same one. The better player has first pick.
     func ensureSquadNumbers() {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let c = userClubIndex else { return }
         var taken = Set<Int>()
         var missing: [Int] = []
         let order = clubs[c].players.indices.sorted { clubs[c].players[$0].overall > clubs[c].players[$1].overall }
@@ -60,7 +60,7 @@ extension GameState {
 
     /// Changes a number. If someone else wears it, the two swap.
     public func setSquadNumber(_ number: Int, for playerId: UUID) {
-        guard (1...99).contains(number), let c = clubs.firstIndex(where: { $0.isUserClub }),
+        guard (1...99).contains(number), let c = userClubIndex,
               let p = clubs[c].players.firstIndex(where: { $0.id == playerId }) else { return }
         let old = clubs[c].players[p].squadNumber
         if let other = clubs[c].players.firstIndex(where: { $0.squadNumber == number && $0.id != playerId }) {

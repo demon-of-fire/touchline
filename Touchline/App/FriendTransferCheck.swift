@@ -5,7 +5,7 @@ import Foundation
 extension UITestHarness {
 
     /// One part per launch, so the parts can run side by side.
-    private static let parts = ["-uitest-friend", "-uitest-together", "-uitest-duel", "-uitest-shape-career", "-uitest-shape-world", "-uitest-shape-duel"]
+    private static let parts = ["-uitest-friend", "-uitest-together", "-uitest-duel", "-uitest-shape-career", "-uitest-shape-damaged", "-uitest-shape-world", "-uitest-shape-duel"]
     private static var part: String? { ProcessInfo.processInfo.arguments.first(where: parts.contains) }
     static var checksFriends: Bool { part != nil }
 
@@ -174,6 +174,24 @@ extension UITestHarness {
     /// The friend's side, kept alive while the screens are tapped.
     @MainActor private static var friendSide: [AnyObject] = []
 
+    /// A shape picked on the Club screen lasts: the next day, and after a match
+    /// that had its own lineup.
+    @MainActor
+    private static func checkShapeSticks(_ game: GameState) {
+        game.rememberPreferredLineup()
+        for shape in [FormationPreset.f352, .f451] {
+            game.setFormation(shape)
+            let eleven = game.userClub?.tactics.startingXI
+            game.restorePreferredLineup()
+            expect(game.userClub?.tactics.formation == shape && game.userClub?.tactics.startingXI == eleven, "the eleven went back to its old places")
+        }
+        game.beginMatchOnlyLineup()
+        game.setFormation(.f343)
+        game.restoreUsualLineup()
+        expect(game.userClub?.tactics.formation == .f343, "the match undid the formation")
+        game.setFormation(.f442)
+    }
+
     /// A career, a shared world or a 1v1, ready for the formation to be changed.
     @MainActor
     private static func shapeState(_ part: String) async -> GameState {
@@ -223,8 +241,18 @@ extension UITestHarness {
             mine.gameMode = .manageClub
             mine.takeOverExistingClub(clubId: sides[0].id)
             mine.beginCareer(challenge: nil, ironman: false)
+            if part == "-uitest-shape-damaged" {
+                // As an early multiplayer build could leave a save: first the
+                // mark on another club, then the same save opened again.
+                for i in mine.clubs.indices { mine.clubs[i].isUserClub = mine.clubs[i].id == sides[2].id }
+                let reopened = GameState()
+                reopened.savesDisabled = true
+                reopened.loadCareer(from: clone(mine))
+                expect(reopened.clubs.filter(\.isUserClub).map(\.id) == [sides[0].id], "the save was not repaired")
+            }
         }
         mine.currentScreen = .squad
+        if part == "-uitest-shape-career" { checkShapeSticks(mine) }
         return mine
     }
 

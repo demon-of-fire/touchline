@@ -179,7 +179,7 @@ extension Player {
 extension GameState {
     /// Puts one of the user's players on a development plan (nil = balanced).
     public func setDevelopmentPlan(playerId: UUID, plan: DevelopmentPlan?) {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let c = userClubIndex,
               let p = clubs[c].players.firstIndex(where: { $0.id == playerId }) else { return }
         clubs[c].players[p].developmentPlan = plan?.focus == .balanced ? nil : plan
     }

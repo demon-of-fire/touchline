@@ -76,7 +76,7 @@ extension GameState {
 
     @discardableResult
     public func returnEarly(playerId: UUID) -> Bool {
-        guard let c = clubs.firstIndex(where: { $0.isUserClub }),
+        guard let c = userClubIndex,
               let p = clubs[c].players.firstIndex(where: { $0.id == playerId }),
               let injury = clubs[c].players[p].injury, canReturnEarly(clubs[c].players[p]) else { return false }
         clubs[c].players[p].injury = nil

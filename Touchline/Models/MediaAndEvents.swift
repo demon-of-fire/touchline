@@ -92,7 +92,7 @@ extension GameState {
     public func answerPressConference(fixtureId: UUID, tone: PressTone) -> String {
         guard let fixture = season.fixtures.first(where: { $0.id == fixtureId }),
               let uid = userClubId, let result = fixture.result,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }),
+              let idx = userClubIndex,
               !answeredPressFixtureIds.contains(fixtureId) else { return "" }
         answeredPressFixtureIds.append(fixtureId)
         if answeredPressFixtureIds.count > 12 { answeredPressFixtureIds.removeFirst(answeredPressFixtureIds.count - 12) }
@@ -253,14 +253,14 @@ extension GameState {
     public func renameStadium(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 40, owner.namingRightsValue == nil,
-              let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return false }
+              let idx = userClubIndex else { return false }
         clubs[idx].stadium = trimmed
         return true
     }
 
     /// Changes the club's colours.
     public func setClubColours(primary: String, secondary: String) {
-        guard let idx = clubs.firstIndex(where: { $0.isUserClub }) else { return }
+        guard let idx = userClubIndex else { return }
         clubs[idx].primaryColor = primary
         clubs[idx].secondaryColor = secondary
     }

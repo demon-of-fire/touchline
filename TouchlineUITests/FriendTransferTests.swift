@@ -28,7 +28,7 @@ final class FriendTransferTests: XCTestCase {
 
     /// The formation can be changed wherever a side is picked.
     func testFormationPicker() {
-        for place in ["career", "world", "duel"] {
+        for place in ["career", "damaged", "world", "duel"] {
             let app = XCUIApplication()
             app.launchArguments = ["-uitest-shape-\(place)"]
             app.launch()
