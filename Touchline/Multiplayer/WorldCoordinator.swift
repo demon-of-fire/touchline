@@ -37,6 +37,11 @@ public final class WorldCoordinator {
     /// Seconds until the calendar moves on because the friend is ready.
     private(set) var movingOnIn: Int?
     private(set) var simulating: Simulation?
+    private(set) var friendStatus: FriendStatus?
+    private(set) var messages: [FriendMessage] = []
+    private(set) var unreadMessages = 0
+    var isReadingMessages = false { didSet { if isReadingMessages { unreadMessages = 0 } } }
+    @ObservationIgnored private var sentStatus: FriendStatus?
     /// The calendar is moving, so nothing else may change the world.
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var wantsMoreTime = false
@@ -328,6 +333,7 @@ public final class WorldCoordinator {
     private func beat() async {
         guard let gs = gameState, isConnected, !busy, gs.workingLabel == nil, gs.sharedWorldId == worldId else { return }
         sendChanges()
+        sendStatus(gs)
         let due = gs.hasMatchDue(gs.userClubId)
         if friendReady, !iAmReady, !due, !wantsMoreTime, simulating == nil {
             let until = deadline ?? Date().addingTimeInterval(Self.secondsToMoveOn)
@@ -340,6 +346,49 @@ public final class WorldCoordinator {
             movingOnIn = nil
         }
         if simulating != nil { await simulateOn(gs, due: due) }
+    }
+
+    // MARK: - The friend's side of the screen
+
+    private func sendStatus(_ gs: GameState) {
+        let now = gs.friendStatus(isReady: iAmReady, isSimulating: simulating != nil)
+        guard now != sentStatus, let data = WorldSync.encode(now) else { return }
+        sentStatus = now
+        room.send(.friendStatus(data: data))
+    }
+
+    private func receiveStatus(_ data: Data) {
+        guard playing, let now = WorldSync.decode(FriendStatus.self, from: data) else { return }
+        let before = friendStatus?.live
+        friendStatus = now
+        guard let live = now.live, let gs = gameState else { return }
+        let score = "\(gs.clubName(for: live.homeId)) \(live.homeGoals)-\(live.awayGoals) \(gs.clubName(for: live.awayId))"
+        if before?.fixtureId != live.fixtureId {
+            if !live.isOver { tell("\(friendName) has kicked off: \(score)") }
+        } else if let before, !before.isOver, live.isOver {
+            tell("Full time for \(friendName): \(score)")
+        } else if let before, live.homeGoals + live.awayGoals > before.homeGoals + before.awayGoals {
+            tell("GOAL in \(friendName)'s match! \(score), \(live.minute)'")
+        }
+    }
+
+    /// A line over any screen. Transfer talks waiting for an answer stay.
+    private func tell(_ text: String) {
+        if notice?.offerId == nil { notice = FriendNotice(offerId: nil, text: text) }
+    }
+
+    func sendMessage(_ text: String) {
+        let line = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+        guard !line.isEmpty, isConnected else { return }
+        room.send(.chat(message: line))
+        messages.append(FriendMessage(isMine: true, text: line))
+    }
+
+    private func receiveMessage(_ text: String) {
+        messages.append(FriendMessage(isMine: false, text: String(text.prefix(500))))
+        guard !isReadingMessages else { return }
+        unreadMessages += 1
+        tell("\(friendName): \(text.prefix(120))")
     }
 
     // MARK: - Simulating
@@ -440,7 +489,7 @@ public final class WorldCoordinator {
             world.apply(patch, contested: isHost ? both : [])
             for unseen in sent where unseen.seq > patch.ack { world.reapply(unseen, to: patch.club.id) }
         }
-        gs.reportFriendNews(knownMoves: knownMoves, knownResults: knownResults)
+        if let headline = gs.reportFriendNews(knownMoves: knownMoves, knownResults: knownResults) { tell(headline) }
         try? SaveManager.shared.autoSave(gameState: gs)
         if !both.isEmpty { sendChanges(always: true) }
     }
@@ -567,6 +616,7 @@ public final class WorldCoordinator {
             if playing, let gs = gameState {
                 gs.sharedWorldHoldsTurn = true
                 friendReady = false
+                sentStatus = nil
                 room.send(.worldStatus(turn: gs.sharedWorldTurn, holdsTurn: true))
                 sendAllOffers(gs)
                 gs.linkedMatch?.friend(isHere: true)
@@ -574,9 +624,14 @@ public final class WorldCoordinator {
         case .opponentLeft:
             gameState?.sharedWorldHoldsTurn = false
             friendReady = false
+            friendStatus = nil
             gameState?.linkedMatch?.friend(isHere: false)
         case .worldStatus(let turn, _):
             compare(turn: turn)
+        case .friendStatus(let data):
+            receiveStatus(data)
+        case .chat(let text):
+            receiveMessage(text)
         case .worldPatch(let data):
             receiveChanges(data)
         case .dayReady(let turn, let ready):

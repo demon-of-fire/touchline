@@ -263,6 +263,7 @@ public struct DashboardView: View {
                     }
                 } else {
                     NextMatchLine(verb: "Play")
+                    if let world { FriendCard(world: world) }
                     if gameState.isEndOfSeason, let review = gameState.lastSeasonReview {
                         Button {
                             gameState.showingSeasonReview = true

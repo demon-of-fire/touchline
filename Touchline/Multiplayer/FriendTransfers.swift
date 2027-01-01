@@ -392,8 +392,11 @@ extension GameState {
     // MARK: - What the friend has been doing
 
     /// Puts the friend's signings, sales and results in the inbox after their turn.
-    func reportFriendNews(knownMoves: Set<UUID>, knownResults: Set<UUID>) {
-        guard let friend = sharedOpponentId, let friendClub = club(withId: friend) else { return }
+    /// Returns the biggest headline, to show at once.
+    @discardableResult
+    func reportFriendNews(knownMoves: Set<UUID>, knownResults: Set<UUID>) -> String? {
+        guard let friend = sharedOpponentId, let friendClub = club(withId: friend) else { return nil }
+        var top: String?
         let talkedAbout = Set(pendingTransferOffers.filter { isFriendOffer($0) }.map(\.playerId))
         let moves = transferHistory.filter {
             !knownMoves.contains($0.id) && ($0.toClubId == friend || $0.fromClubId == friend) && !talkedAbout.contains($0.playerId)
@@ -402,6 +405,7 @@ extension GameState {
             let buying = move.toClubId == friend
             let price = move.fee > 0 ? " for \(Player.formatCurrency(move.fee))" : move.isLoan ? "" : " on a free transfer"
             let verb = buying ? (move.isLoan ? "Borrow" : "Sign") : (move.isLoan ? "Lend Out" : "Sell")
+            top = "\(friendClub.name) \(verb) \(move.playerName)\(price)"
             addNews(headline: "\(friendClub.name) \(verb) \(move.playerName)",
                     body: "Your friend's club \(buying ? "took him from \(move.fromClubName)" : "let him go to \(move.toClubName)")\(price).",
                     category: .transfer, sender: friendClub.name)
@@ -412,6 +416,8 @@ extension GameState {
             let score = "\(club(withId: result.homeClubId)?.name ?? "Home") \(result.homeGoals)-\(result.awayGoals) \(club(withId: result.awayClubId)?.name ?? "Away")"
             addNews(headline: score, body: "Your friend's result in the \(result.competition).",
                     category: .result, sender: friendClub.name)
+            top = "Full time: \(score)"
         }
+        return top
     }
 }

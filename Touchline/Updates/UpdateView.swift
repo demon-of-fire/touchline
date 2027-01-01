@@ -70,6 +70,7 @@ struct UpdateView: View {
 
 /// The settings row: this version, and a way to look for a newer one.
 struct UpdateSettingsSection: View {
+    @Environment(\.openURL) private var openURL
     private var updater: AppUpdater { .shared }
 
     var body: some View {
@@ -79,6 +80,9 @@ struct UpdateSettingsSection: View {
                 Task { await updater.check(asked: true) }
             }
             .disabled(updater.isBusy)
+            if !updater.isSetUp {
+                Button("Set Up Updates") { openURL(updater.setUpURL) }
+            }
             if case .failed(let message) = updater.phase {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
             } else if updater.latest != nil, updater.available == nil {

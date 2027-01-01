@@ -205,6 +205,14 @@ extension UITestHarness {
         }
         await settle(host, guest)
 
+        step("seeing each other")
+        a.sendMessage("good luck")
+        guest.currentScreen = .tactics
+        await until("the message and the status arrived") {
+            b.messages.last?.text == "good luck" && a.friendStatus?.doing == "Working on the team"
+        }
+        guest.currentScreen = .dashboard
+
         step("moving on together")
         let day = host.season.currentDate
         a.pressContinue()

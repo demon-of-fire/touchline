@@ -46,6 +46,12 @@ struct FriendNoticeBanner: View {
                 .onChange(of: notice.id, initial: true) { _, _ in
                     AccessibilityNotification.Announcement(notice.text).post()
                 }
+                // News goes by itself; talks wait for an answer.
+                .task(id: notice.id) {
+                    guard notice.offerId == nil else { return }
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled, world.notice?.id == notice.id { world.notice = nil }
+                }
             }
             Spacer(minLength: 0)
         }

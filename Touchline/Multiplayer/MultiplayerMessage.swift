@@ -49,6 +49,10 @@ public enum MultiplayerMessage: Codable, Hashable {
     /// One player's move in talks over a transfer between the two clubs.
     case transferOffer(offerJSON: Data)
 
+    /// What this player is doing now: a packed `FriendStatus`.
+    case friendStatus(data: Data)
+    case chat(message: String)
+
     // Utility
     case ping
     case pong
@@ -81,6 +85,8 @@ public enum MultiplayerMessage: Codable, Hashable {
         case .worldSnapshot: return "worldSnapshot"
         case .worldStatus: return "worldStatus"
         case .transferOffer: return "transferOffer"
+        case .friendStatus: return "friendStatus"
+        case .chat: return "chat"
         case .ping: return "ping"
         case .pong: return "pong"
         case .error: return "error"
@@ -114,7 +120,7 @@ public enum MultiplayerMessage: Codable, Hashable {
             try c.encode(short, forKey: .clubShortName)
         case .duelReady(let id):
             try c.encode(id, forKey: .fixtureId)
-        case .match(let data), .worldPatch(let data):
+        case .match(let data), .worldPatch(let data), .friendStatus(let data):
             try c.encode(data, forKey: .data)
         case .dayReady(let turn, let ready):
             try c.encode(turn, forKey: .turn)
@@ -123,7 +129,7 @@ public enum MultiplayerMessage: Codable, Hashable {
             try c.encode(id, forKey: .worldId)
         case .worldClubSelected(let id):
             try c.encode(id, forKey: .clubId)
-        case .error(let msg):
+        case .error(let msg), .chat(let msg):
             try c.encode(msg, forKey: .message)
         }
     }
@@ -163,6 +169,8 @@ public enum MultiplayerMessage: Codable, Hashable {
                                 holdsTurn: try c.decode(Bool.self, forKey: .holdsTurn))
         case "transferOffer":
             self = .transferOffer(offerJSON: try c.decode(Data.self, forKey: .offerJSON))
+        case "friendStatus": self = .friendStatus(data: try c.decode(Data.self, forKey: .data))
+        case "chat": self = .chat(message: try c.decode(String.self, forKey: .message))
         case "ping": self = .ping
         case "pong": self = .pong
         case "error":
