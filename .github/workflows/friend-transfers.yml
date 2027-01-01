@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [testFriendBidIsAnsweredByThePlayer, testTwoPlayersShareAWorld, testTwoPlayersMeetInA1v1]
+        part: [testFriendBidIsAnsweredByThePlayer, testTwoPlayersShareAWorld, testTwoPlayersMeetInA1v1, testFormationPicker]
     steps:
       - uses: actions/checkout@v4
       - name: Test in the simulator

@@ -5,7 +5,7 @@ import Foundation
 extension UITestHarness {
 
     /// One part per launch, so the parts can run side by side.
-    private static let parts = ["-uitest-friend", "-uitest-together", "-uitest-duel"]
+    private static let parts = ["-uitest-friend", "-uitest-together", "-uitest-duel", "-uitest-shape-career", "-uitest-shape-world", "-uitest-shape-duel"]
     private static var part: String? { ProcessInfo.processInfo.arguments.first(where: parts.contains) }
     static var checksFriends: Bool { part != nil }
 
@@ -20,6 +20,7 @@ extension UITestHarness {
         try? await Task.sleep(for: .milliseconds(500))
         if part == "-uitest-together" { await checkTogether(); return passed() }
         if part == "-uitest-duel" { await checkDuel(); return passed() }
+        if let part, part.hasPrefix("-uitest-shape") { return await shapeState(part) }
         step("building the world")
         let buyer = await Task.detached(priority: .userInitiated) { GameState.makeFreshWorld() }.value
         let sides = buyer.clubs.filter { $0.leagueTier == .eng1 }.sorted { $0.reputation > $1.reputation }
@@ -169,6 +170,63 @@ extension UITestHarness {
 /// Two devices in one app: each side has its own game and coordinator, and
 /// every message goes through the real encoding.
 extension UITestHarness {
+
+    /// The friend's side, kept alive while the screens are tapped.
+    @MainActor private static var friendSide: [AnyObject] = []
+
+    /// A career, a shared world or a 1v1, ready for the formation to be changed.
+    @MainActor
+    private static func shapeState(_ part: String) async -> GameState {
+        let mine = GameState.makeFreshWorld()
+        mine.savesDisabled = true
+        let sides = mine.clubs.filter { $0.leagueTier == .eng1 }.sorted { $0.reputation > $1.reputation }
+        if part == "-uitest-shape-duel" {
+            let friend = mine.makeSnapshot()
+            for game in [mine, friend] { game.savesDisabled = true; game.duelFriendId = UUID() }
+            let rooms = RoomManager.localPair()
+            let a = MatchCoordinator(room: rooms.host, gameState: mine), b = MatchCoordinator(room: rooms.guest, gameState: friend)
+            mine.multiplayerCoordinator = a
+            await until("the clubs loaded") { !a.clubs.isEmpty && !b.clubs.isEmpty }
+            a.selectClub(a.clubs[0])
+            b.selectClub(b.clubs[1])
+            await until("the picks arrived") { a.opponentClub != nil && b.opponentClub != nil }
+            a.setReady()
+            b.setReady()
+            await until("match day") { mine.currentScreen == .matchDay && friend.currentScreen == .matchDay }
+            friendSide = [friend, b, rooms.host, rooms.guest]
+            return mine
+        }
+        if part == "-uitest-shape-world" {
+            let friend = clone(mine)
+            friend.savesDisabled = true
+            enter(mine, club: sides[0].id, friend: sides[1].id)
+            enter(friend, club: sides[1].id, friend: sides[0].id)
+            mine.sharedWorldTurn = 2
+            let rooms = RoomManager.localPair()
+            let a = WorldCoordinator(room: rooms.host, gameState: mine), b = WorldCoordinator(room: rooms.guest, gameState: friend)
+            mine.worldCoordinator = a
+            friend.worldCoordinator = b
+            a.open("friend-check", club: sides[0].id, friend: sides[1].id)
+            b.open("friend-check", club: sides[1].id, friend: sides[0].id)
+            rooms.guest.send(.worldStatus(turn: 0, holdsTurn: true))
+            await until("one world") { friend.sharedWorldTurn == 2 }
+            // The friend keeps changing things while the menu is open.
+            let busy = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    if let i = friend.clubs.firstIndex(where: { $0.isUserClub }) { friend.clubs[i].finances.balance += 1 }
+                }
+            }
+            friendSide = [friend, b, rooms.host, rooms.guest]
+            _ = busy
+        } else {
+            mine.gameMode = .manageClub
+            mine.takeOverExistingClub(clubId: sides[0].id)
+            mine.beginCareer(challenge: nil, ironman: false)
+        }
+        mine.currentScreen = .squad
+        return mine
+    }
 
     @MainActor
     private static func passed() -> GameState {

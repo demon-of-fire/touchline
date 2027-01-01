@@ -959,26 +959,7 @@ public struct SquadView: View {
             }
             .accessibilityLabel("Auto pick best eleven")
             Spacer()
-            Menu {
-                ForEach(FormationPreset.allCases) { formation in
-                    Button(formation.rawValue) {
-                        if let idx = gameState.clubs.firstIndex(where: { $0.isUserClub }) {
-                            gameState.clubs[idx].tactics.formation = formation
-                            // Your eleven, rearranged for the new shape.
-                            gameState.clubs[idx].fitLineupToFormation(repair: gameState.liveMatch == nil)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(club.tactics.formation.rawValue).font(.gfLabel(13))
-                    Image(systemName: "arrowtriangle.down.fill").accessibilityHidden(true).font(.system(size: 7))
-                }
-                .foregroundStyle(Color.gfNight)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Capsule().fill(Color.white))
-            }
-            .accessibilityLabel("Formation \(club.tactics.formation.rawValue). Change formation")
+            FormationMenu()
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
@@ -2730,6 +2711,7 @@ public struct PlayerSearchView: View {
 public struct MatchDayView: View {
     @Environment(GameState.self) private var gameState
     @State private var editingLineup = false
+    @State private var editingTactics = false
     @State private var zone: Zone = .info
 
     enum Zone: String, CaseIterable { case info = "Info", team = "Team", opponent = "Opponent" }
@@ -2779,7 +2761,13 @@ public struct MatchDayView: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        KeepLineupBar()
+                        // A 1v1 has no usual lineup to go back to.
+                        if gameState.duelFriendId == nil { KeepLineupBar() }
+                        HStack {
+                            Text("Formation").font(.gfLabel(13)).foregroundStyle(.secondary)
+                            Spacer()
+                            FormationMenu()
+                        }
                         LineupEditorView()
                     }
                     .padding()
@@ -2793,6 +2781,22 @@ public struct MatchDayView: View {
                     }
                 }
             }        }
+        .sheet(isPresented: $editingTactics) {
+            NavigationStack {
+                TacticsView()
+                    .stadiumBackground()
+                    .navigationTitle("Tactics")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { editingTactics = false } } }
+            }
+        }
+    }
+
+    /// Changes from here on are for this match only. The friend already has
+    /// the side as it was, so being ready is taken back.
+    private func beginChanges(_ fixture: Fixture) {
+        if gameState.isAgainstFriend(fixture) { gameState.linkedMatch?.choose(nil, fixtureId: fixture.id) }
+        gameState.beginEditingMatchdayLineup(for: fixture)
     }
 
     private func hero(fixture: Fixture, home: Club, away: Club) -> some View {
@@ -2901,9 +2905,7 @@ public struct MatchDayView: View {
             VStack(spacing: 12) {
                 teamSheet(club)
                 Button {
-                    // Changes from here on are for this match only.
-                    if gameState.isAgainstFriend(fixture) { gameState.linkedMatch?.choose(nil, fixtureId: fixture.id) }
-                    gameState.beginEditingMatchdayLineup(for: fixture)
+                    beginChanges(fixture)
                     editingLineup = true
                 } label: {
                     Label("Manage Lineup", systemImage: "arrow.left.arrow.right")
@@ -2911,6 +2913,17 @@ public struct MatchDayView: View {
                 .buttonStyle(.gfOutline)
                 .padding(.horizontal, 30)
                 .accessibilityHint("Change your starting eleven and bench")
+                // In a career the Club screen has these; a 1v1 has no Club screen.
+                if gameState.duelFriendId != nil {
+                    Button {
+                        beginChanges(fixture)
+                        editingTactics = true
+                    } label: {
+                        Label("Tactics", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.gfOutline)
+                    .padding(.horizontal, 30)
+                }
             }
         }
     }
